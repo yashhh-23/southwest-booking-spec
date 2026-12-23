@@ -1,6 +1,12 @@
-from datetime import datetime, date
+from datetime import date, datetime
 from typing import Optional
-from app.models import Booking, FlightAvailability, PricingInfo, RebookingSuggestion, SuggestedLeg
+from app.models import (
+    Booking,
+    FlightAvailability,
+    PricingInfo,
+    RebookingSuggestion,
+    SuggestedLeg,
+)
 
 WAIVER_WINDOW_START = date(2026, 11, 18)
 WAIVER_WINDOW_END = date(2026, 11, 23)
@@ -8,7 +14,7 @@ WAIVER_DOC_PREFIX = "STORM WAIVER DEN NOV26"
 
 AGENT_CHECKLIST = [
     "Confirm customer accepts the rebooking, including each split leg.",
-    "Confirm the request is in scope (18–23 Nov 2026, original airport pair) or routed to Revenue Management.",
+    "Confirm the request is in scope (18-23 Nov 2026, original airport pair) or routed to Revenue Management.",
     "Record the documentation line on each flight (waiver-eligible bookings only).",
     "Verify the quoted fare position matches the Bulletin text, not memory.",
 ]
@@ -108,19 +114,27 @@ def build_pricing(booking: Booking) -> PricingInfo:
     )
 
 
-def _seating_note(flight: FlightAvailability, assigned: int) -> str:
+def _seating_note(flight: FlightAvailability, assigned: int, includes_lead: bool) -> str:
+    lead_note = " (includes lead passenger)" if includes_lead else ""
     if flight.open_seats_adjacent_max >= assigned:
+        if assigned == 1:
+            return f"{flight.open_seats_total} open seats total, max {flight.open_seats_adjacent_max} adjacent — single seat assigned{lead_note}."
         return (
-            f"{flight.open_seats_total} open seats total, up to {flight.open_seats_adjacent_max} "
-            f"adjacent — accommodates {assigned} passenger(s) together (no specific seat numbers assigned)."
+            f"{flight.open_seats_total} open seats total, max {flight.open_seats_adjacent_max} adjacent — "
+            f"{assigned} passengers seated together{lead_note}. No seat numbers assigned."
         )
     return (
         f"{flight.open_seats_total} open seats total, max {flight.open_seats_adjacent_max} adjacent — "
-        f"cannot confirm all {assigned} seated together; do not promise seat moves."
+        f"cannot seat all {assigned} together{lead_note}; do not promise seat moves."
     )
 
 
-def _make_leg(booking: Booking, flight: FlightAvailability, assigned: int) -> SuggestedLeg:
+def _make_leg(
+    booking: Booking,
+    flight: FlightAvailability,
+    assigned: int,
+    includes_lead: bool = False,
+) -> SuggestedLeg:
     return SuggestedLeg(
         flight_no=flight.flight_no,
         origin_airport=flight.origin_airport,
@@ -128,15 +142,120 @@ def _make_leg(booking: Booking, flight: FlightAvailability, assigned: int) -> Su
         departure_datetime=flight.departure_datetime,
         arrival_datetime=flight.arrival_datetime,
         passengers_assigned=assigned,
+        includes_lead_passenger=includes_lead,
+        seated_together=(flight.open_seats_adjacent_max >= assigned),
         fare_class_open=flight.fare_class_open,
         flight_status=flight.flight_status,
         delayed_flag=(flight.flight_status == "delayed"),
         weather_risk_flag=flight.weather_risk_flag,
         open_seats_total=flight.open_seats_total,
         open_seats_adjacent_max=flight.open_seats_adjacent_max,
-        seating_note=_seating_note(flight, assigned),
+        seating_note=_seating_note(flight, assigned, includes_lead),
         documentation_line=build_doc_line(booking),
     )
+
+
+def _collect_booking_flags(booking: Booking) -> list[str]:
+    flags: list[str] = []
+    if booking.agent_note:
+        flags.append(f"AGENT_NOTE: {booking.agent_note}")
+    if booking.needs_wheelchair_assist:
+        flags.append("WHEELCHAIR_ASSIST_REQUIRED")
+    if booking.travels_with_infant:
+        flags.append("TRAVELS_WITH_INFANT")
+    if booking.onward_connection_flight_no:
+        flags.append(f"ONWARD_CONNECTION: {booking.onward_connection_flight_no}")
+    return flags
+
+
+def _add_flight_flags(flags: list[str], flight: FlightAvailability, assigned: int) -> None:
+    if flight.flight_status == "delayed":
+        flags.append(f"DELAYED_FLIGHT: {flight.flight_no} is currently delayed (R14).")
+    if flight.weather_risk_flag:
+        flags.append(f"WEATHER_RISK: {flight.flight_no} has weather_risk_flag=true.")
+    if flight.open_seats_adjacent_max < assigned:
+        flags.append(
+            f"ADJACENCY_LIMIT: {flight.flight_no} has max {flight.open_seats_adjacent_max} adjacent "
+            f"for {assigned} assigned passenger(s)."
+        )
+
+
+def _build_split_legs(
+    booking: Booking, candidates: list[FlightAvailability]
+) -> Optional[list[tuple[FlightAvailability, int, bool]]]:
+    """
+    Build a split across distinct valid flights (each passing R3-R6).
+    Maximizes the adjacent block kept together with the lead passenger
+    (e.g., for party_size=4 when best flight has open_seats_adjacent_max=3,
+    assigns 3 incl. lead passenger on that flight and 1 on another valid flight).
+    Never assigns more passengers than a flight's open_seats_total.
+    """
+    primary_pool = sorted(
+        candidates,
+        key=lambda f: (
+            -min(booking.party_size - 1, f.open_seats_adjacent_max, f.open_seats_total),
+            f.flight_status == "delayed",
+            f.weather_risk_flag,
+            parse_dt(f.departure_datetime),
+        ),
+    )
+
+    for primary in primary_pool:
+        primary_block = min(
+            booking.party_size - 1,
+            max(1, primary.open_seats_adjacent_max),
+            primary.open_seats_total,
+        )
+        if primary_block <= 0:
+            continue
+
+        remaining = booking.party_size - primary_block
+        others = [f for f in candidates if f.flight_no != primary.flight_no]
+        # Prefer flights that can seat the remaining group together, on time, closest to the primary flight
+        primary_ts = parse_dt(primary.departure_datetime).timestamp()
+        others.sort(
+            key=lambda f: (
+                0 if f.open_seats_adjacent_max >= remaining and f.open_seats_total >= remaining else 1,
+                0 if f.open_seats_total >= remaining else 1,
+                f.flight_status == "delayed",
+                f.weather_risk_flag,
+                abs(parse_dt(f.departure_datetime).timestamp() - primary_ts),
+                parse_dt(f.departure_datetime),
+            )
+        )
+
+        plan: list[tuple[FlightAvailability, int, bool]] = [(primary, primary_block, True)]
+        left = remaining
+        for f in others:
+            if left <= 0:
+                break
+            take = min(left, max(1, f.open_seats_adjacent_max), f.open_seats_total)
+            plan.append((f, take, False))
+            left -= take
+
+        if left > 0:
+            # Second pass allowing non-adjacent seats on already-open other flights if total seats exist
+            used_extra = {f.flight_no: qty for f, qty, _ in plan}
+            for f in others:
+                if left <= 0:
+                    break
+                spare = f.open_seats_total - used_extra.get(f.flight_no, 0)
+                if spare <= 0:
+                    continue
+                add = min(left, spare)
+                for idx, (pf, pqty, plead) in enumerate(plan):
+                    if pf.flight_no == f.flight_no:
+                        plan[idx] = (pf, pqty + add, plead)
+                        break
+                else:
+                    plan.append((f, add, False))
+                used_extra[f.flight_no] = used_extra.get(f.flight_no, 0) + add
+                left -= add
+
+        if left == 0:
+            return plan
+
+    return None
 
 
 def build_deterministic_suggestion(
@@ -155,7 +274,7 @@ def build_deterministic_suggestion(
     if oos_reason:
         return RebookingSuggestion(
             booking_id=booking.booking_id,
-            status="out_of_scope",
+            suggestion_status="no_option_found",
             route_to_revenue_management=True,
             waiver_eligible=booking.waiver_eligible,
             party_size=booking.party_size,
@@ -165,35 +284,31 @@ def build_deterministic_suggestion(
             flags=[f"OUT_OF_SCOPE: {oos_reason}"],
             agent_checklist=AGENT_CHECKLIST,
             rules_cited=["R2", "R3", "R4", "R7"],
-            rationale=f"Do not offer rebooking. Route to Revenue Management. {oos_reason}",
+            rationale=f"No flight met the waiver rules. Route to Revenue Management. {oos_reason}",
+            model_name="rules-engine",
         )
 
     candidates = filter_candidate_flights(booking, flights)
+    flags = _collect_booking_flags(booking)
+
     if not candidates:
         return RebookingSuggestion(
             booking_id=booking.booking_id,
-            status="no_inventory",
+            suggestion_status="no_option_found",
             route_to_revenue_management=False,
             waiver_eligible=booking.waiver_eligible,
             party_size=booking.party_size,
             is_split=False,
             legs=[],
             pricing=build_pricing(booking),
-            flags=["NO_CANDIDATE_FLIGHTS: No non-cancelled flights match R3–R6 with open seats."],
+            flags=flags + ["NO_CANDIDATE_FLIGHTS: No non-cancelled flights match R3-R6 with open seats."],
             agent_checklist=AGENT_CHECKLIST,
             rules_cited=["R2", "R3", "R4", "R5", "R6"],
-            rationale="No flights in the 18–23 Nov 2026 waiver window matched route, status, earliest departure, and seat availability.",
+            rationale="No flight met the rules for this route, departure floor, waiver window (18-23 Nov 2026), and seat availability.",
+            model_name="rules-engine",
         )
 
-    flags: list[str] = []
-    if booking.agent_note:
-        flags.append(f"AGENT_NOTE: {booking.agent_note}")
-    if booking.needs_wheelchair_assist:
-        flags.append("WHEELCHAIR_ASSIST_REQUIRED")
-    if booking.travels_with_infant:
-        flags.append("TRAVELS_WITH_INFANT")
-
-    # 1. Prefer a single flight that seats the whole party together (total & adjacent)
+    # 1. Single flight that seats the entire party together (open_seats_total AND open_seats_adjacent_max >= party_size)
     full_adj = [
         f
         for f in candidates
@@ -201,123 +316,142 @@ def build_deterministic_suggestion(
     ]
     if full_adj:
         chosen = full_adj[0]
-        if chosen.flight_status == "delayed":
-            flags.append(f"DELAYED_FLIGHT: {chosen.flight_no} is currently delayed (R14).")
-        if chosen.weather_risk_flag:
-            flags.append(f"WEATHER_RISK: {chosen.flight_no} has weather_risk_flag=true.")
-        rules = ["R2", "R3", "R4", "R5", "R6"] + (["R8", "R9", "R12"] if booking.waiver_eligible else ["R10", "R13"])
+        _add_flight_flags(flags, chosen, booking.party_size)
+        rules = ["R2", "R3", "R4", "R5", "R6"] + (
+            ["R8", "R9", "R12"] if booking.waiver_eligible else ["R10", "R13"]
+        )
         if chosen.flight_status == "delayed":
             rules.append("R14")
         return RebookingSuggestion(
             booking_id=booking.booking_id,
-            status="proposed",
+            suggestion_status="ready_to_confirm",
             waiver_eligible=booking.waiver_eligible,
             party_size=booking.party_size,
             is_split=False,
-            legs=[_make_leg(booking, chosen, booking.party_size)],
-            pricing=build_pricing(booking),
-            flags=flags,
-            agent_checklist=AGENT_CHECKLIST,
-            rules_cited=rules,
-            rationale=f"Selected earliest valid single flight {chosen.flight_no} fitting all {booking.party_size} passenger(s) with sufficient adjacent seats.",
-        )
-
-    # 2. Next prefer a single flight with enough total seats (flagging adjacency limit)
-    single_total = [f for f in candidates if f.open_seats_total >= booking.party_size]
-    if single_total:
-        chosen = max(single_total, key=lambda f: (f.open_seats_adjacent_max, -parse_dt(f.departure_datetime).timestamp()))
-        flags.append(
-            f"ADJACENCY_LIMIT: {chosen.flight_no} has {chosen.open_seats_total} total open seats "
-            f"but max {chosen.open_seats_adjacent_max} adjacent for party of {booking.party_size}."
-        )
-        if chosen.flight_status == "delayed":
-            flags.append(f"DELAYED_FLIGHT: {chosen.flight_no} is currently delayed (R14).")
-        if chosen.weather_risk_flag:
-            flags.append(f"WEATHER_RISK: {chosen.flight_no} has weather_risk_flag=true.")
-        rules = ["R2", "R3", "R4", "R5", "R6"] + (["R8", "R9", "R12"] if booking.waiver_eligible else ["R10", "R13"])
-        if chosen.flight_status == "delayed":
-            rules.append("R14")
-        return RebookingSuggestion(
-            booking_id=booking.booking_id,
-            status="proposed",
-            waiver_eligible=booking.waiver_eligible,
-            party_size=booking.party_size,
-            is_split=False,
-            legs=[_make_leg(booking, chosen, booking.party_size)],
+            legs=[_make_leg(booking, chosen, booking.party_size, includes_lead=True)],
             pricing=build_pricing(booking),
             flags=flags,
             agent_checklist=AGENT_CHECKLIST,
             rules_cited=rules,
             rationale=(
-                f"No flight has {booking.party_size} adjacent seats together. Selected {chosen.flight_no} "
-                f"with {chosen.open_seats_total} total seats (max {chosen.open_seats_adjacent_max} adjacent) "
-                "and flagged adjacency limit without promising seat moves."
+                f"Earliest valid flight {chosen.flight_no} has {chosen.open_seats_total} open seats "
+                f"({chosen.open_seats_adjacent_max} adjacent) and meets route, status, and departure rules."
             ),
+            model_name="rules-engine",
         )
 
-    # 3. Split party keeping the largest group together (R11)
-    by_capacity = sorted(
-        candidates,
-        key=lambda f: (
-            -f.open_seats_total,
-            -f.open_seats_adjacent_max,
-            f.flight_status == "delayed",
-            parse_dt(f.departure_datetime),
-        ),
-    )
-    remaining = booking.party_size
-    legs: list[SuggestedLeg] = []
-    for f in by_capacity:
-        if remaining <= 0:
-            break
-        take = min(remaining, f.open_seats_total)
-        legs.append(_make_leg(booking, f, take))
-        if f.flight_status == "delayed":
-            flags.append(f"DELAYED_FLIGHT: {f.flight_no} is currently delayed (R14).")
-        if f.weather_risk_flag:
-            flags.append(f"WEATHER_RISK: {f.flight_no} has weather_risk_flag=true.")
-        if f.open_seats_adjacent_max < take:
-            flags.append(
-                f"ADJACENCY_LIMIT: {f.flight_no} has max {f.open_seats_adjacent_max} adjacent "
-                f"for {take} assigned passenger(s)."
+    # 2. Party > 1 and no single flight fits everyone side by side -> split party (R11)
+    #    NEVER put all 4 on a flight whose open_seats_adjacent_max is 3.
+    if booking.party_size > 1:
+        split_plan = _build_split_legs(booking, candidates)
+        if split_plan:
+            legs: list[SuggestedLeg] = []
+            for f, assigned, includes_lead in split_plan:
+                legs.append(_make_leg(booking, f, assigned, includes_lead=includes_lead))
+                _add_flight_flags(flags, f, assigned)
+
+            split_summary = " + ".join(
+                f"{leg.passengers_assigned}{' (incl. lead)' if leg.includes_lead_passenger else ''} on {leg.flight_no}"
+                for leg in legs
             )
-        remaining -= take
+            flags.append(
+                f"SPLIT_PARTY: Proposed split ({split_summary}). Do not auto-confirm; customer must accept each leg."
+            )
+            rules = ["R2", "R3", "R4", "R5", "R6", "R11"] + (
+                ["R8", "R9", "R12"] if booking.waiver_eligible else ["R10", "R13"]
+            )
+            if any(leg.delayed_flag for leg in legs):
+                rules.append("R14")
 
-    if remaining > 0:
-        return RebookingSuggestion(
-            booking_id=booking.booking_id,
-            status="no_inventory",
-            waiver_eligible=booking.waiver_eligible,
-            party_size=booking.party_size,
-            is_split=True,
-            legs=legs,
-            pricing=build_pricing(booking),
-            flags=flags + [f"INSUFFICIENT_TOTAL_INVENTORY: {remaining} passenger(s) could not be placed."],
-            agent_checklist=AGENT_CHECKLIST,
-            rules_cited=["R2", "R3", "R4", "R5", "R6", "R11"],
-            rationale=f"Even splitting across all valid flights leaves {remaining} passenger(s) unplaced.",
-        )
+            lead_leg = legs[0]
+            return RebookingSuggestion(
+                booking_id=booking.booking_id,
+                suggestion_status="split_party_confirm",
+                waiver_eligible=booking.waiver_eligible,
+                party_size=booking.party_size,
+                is_split=True,
+                legs=legs,
+                pricing=build_pricing(booking),
+                flags=flags,
+                agent_checklist=AGENT_CHECKLIST,
+                rules_cited=rules,
+                rationale=(
+                    f"No single flight has {booking.party_size} adjacent seats together. Placed {lead_leg.passengers_assigned} "
+                    f"(including lead passenger) on {lead_leg.flight_no} (max {lead_leg.open_seats_adjacent_max} adjacent) "
+                    f"and split the remaining {booking.party_size - lead_leg.passengers_assigned} onto valid flight(s) "
+                    "passing the same departure, status, seat, and waiver rules."
+                ),
+                model_name="rules-engine",
+            )
 
-    split_summary = " + ".join(f"{leg.passengers_assigned} on {leg.flight_no}" for leg in legs)
-    flags.append(f"SPLIT_PARTY: Proposed split ({split_summary}). Customer must confirm each split leg.")
-    rules = ["R2", "R3", "R4", "R5", "R6", "R11"] + (["R8", "R9", "R12"] if booking.waiver_eligible else ["R10", "R13"])
-    if any(leg.delayed_flag for leg in legs):
-        rules.append("R14")
-
+    # 3. No valid single flight or valid split covers the full party
     return RebookingSuggestion(
         booking_id=booking.booking_id,
-        status="proposed",
+        suggestion_status="no_option_found",
+        route_to_revenue_management=False,
         waiver_eligible=booking.waiver_eligible,
         party_size=booking.party_size,
-        is_split=True,
-        legs=legs,
+        is_split=False,
+        legs=[],
         pricing=build_pricing(booking),
-        flags=flags,
+        flags=flags + [
+            f"INSUFFICIENT_INVENTORY: Could not seat all {booking.party_size} passenger(s) across valid flights."
+        ],
         agent_checklist=AGENT_CHECKLIST,
-        rules_cited=rules,
+        rules_cited=["R2", "R3", "R4", "R5", "R6", "R11"],
         rationale=(
-            f"No single flight can seat all {booking.party_size} passengers. Proposed split keeping the "
-            f"largest group together ({split_summary}). Each leg passes R3–R6"
-            + (" and carries the waiver documentation line (R12)." if booking.waiver_eligible else ".")
+            f"No flight or valid split met the rules to seat all {booking.party_size} passenger(s) "
+            "between 18-23 Nov 2026."
         ),
+        model_name="rules-engine",
     )
+
+
+def validate_suggestion(
+    booking: Booking,
+    candidates: list[FlightAvailability],
+    suggestion: RebookingSuggestion,
+) -> tuple[bool, Optional[str]]:
+    """Verify an LLM suggestion obeys every hard rule before showing it to an agent."""
+    by_no = {f.flight_no: f for f in candidates}
+
+    if suggestion.suggestion_status == "no_option_found":
+        return True, None
+
+    if not suggestion.legs:
+        return False, "Missing legs for non-empty suggestion status."
+
+    seen: set[str] = set()
+    total_assigned = 0
+    for leg in suggestion.legs:
+        flight = by_no.get(leg.flight_no)
+        if not flight:
+            return False, f"Flight {leg.flight_no} is not in R3-R6 candidate list."
+        if leg.flight_no in seen:
+            return False, f"Duplicate flight {leg.flight_no} in split legs."
+        seen.add(leg.flight_no)
+        if leg.passengers_assigned <= 0 or leg.passengers_assigned > flight.open_seats_total:
+            return False, f"Flight {leg.flight_no} assigned {leg.passengers_assigned} > open_seats_total {flight.open_seats_total}."
+        total_assigned += leg.passengers_assigned
+
+    if total_assigned != booking.party_size:
+        return False, f"Assigned passenger sum {total_assigned} != party_size {booking.party_size}."
+
+    # Critical handoff check: never cram a party into a single flight whose adjacent block is smaller
+    if len(suggestion.legs) == 1:
+        only_leg = suggestion.legs[0]
+        flight = by_no[only_leg.flight_no]
+        if flight.open_seats_adjacent_max < booking.party_size:
+            return False, (
+                f"Single flight {flight.flight_no} has only {flight.open_seats_adjacent_max} adjacent seats "
+                f"for party_size {booking.party_size}; must split instead."
+            )
+        if suggestion.suggestion_status != "ready_to_confirm":
+            return False, f"Single valid flight must have status ready_to_confirm, got {suggestion.suggestion_status}."
+    else:
+        if suggestion.suggestion_status != "split_party_confirm":
+            return False, f"Multi-leg split must have status split_party_confirm, got {suggestion.suggestion_status}."
+        if not any(leg.includes_lead_passenger for leg in suggestion.legs):
+            suggestion.legs[0].includes_lead_passenger = True
+
+    return True, None

@@ -1,6 +1,8 @@
 from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
+SuggestionStatus = Literal["ready_to_confirm", "split_party_confirm", "no_option_found"]
+
 
 class Booking(BaseModel):
     booking_id: str
@@ -46,6 +48,8 @@ class SuggestedLeg(BaseModel):
     departure_datetime: str
     arrival_datetime: str
     passengers_assigned: int = Field(gt=0)
+    includes_lead_passenger: bool = False
+    seated_together: bool = True
     fare_class_open: str
     flight_status: str
     delayed_flag: bool
@@ -65,7 +69,8 @@ class PricingInfo(BaseModel):
 
 class RebookingSuggestion(BaseModel):
     booking_id: str
-    status: Literal["proposed", "out_of_scope", "no_inventory"]
+    suggestion_id: Optional[str] = None
+    suggestion_status: SuggestionStatus
     requires_agent_confirmation: Literal[True] = True
     route_to_revenue_management: bool = False
     waiver_eligible: bool
@@ -77,6 +82,8 @@ class RebookingSuggestion(BaseModel):
     agent_checklist: list[str]
     rules_cited: list[str]
     rationale: str
+    model_name: Optional[str] = None
+    generated_at: Optional[str] = None
 
 
 class SuggestRequest(BaseModel):
@@ -84,3 +91,36 @@ class SuggestRequest(BaseModel):
     requested_origin_airport: Optional[str] = None
     requested_destination_airport: Optional[str] = None
     use_llm: bool = True
+
+
+class ConfirmRequest(BaseModel):
+    confirmed_by: str = Field(default="Rosalind Mkhize", min_length=1, max_length=120)
+    notes: Optional[str] = Field(default=None, max_length=500)
+    suggestion_id: Optional[str] = None
+
+
+class WaitingBookingItem(BaseModel):
+    booking: Booking
+    suggestion: Optional[RebookingSuggestion] = None
+
+
+class WaitingListResponse(BaseModel):
+    total_waiting: int
+    total_confirmed: int
+    items: list[WaitingBookingItem]
+
+
+class ConfirmationRecord(BaseModel):
+    id: Optional[str] = None
+    booking_id: str
+    suggestion_id: Optional[str] = None
+    suggestion_status: SuggestionStatus
+    confirmed_by: str
+    legs_json: list[dict] = Field(default_factory=list)
+    notes: Optional[str] = None
+    confirmed_at: str
+    lead_passenger_name: Optional[str] = None
+    party_size: Optional[int] = None
+    origin_airport: Optional[str] = None
+    destination_airport: Optional[str] = None
+    waiver_eligible: Optional[bool] = None

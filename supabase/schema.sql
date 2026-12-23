@@ -22,6 +22,9 @@ create table if not exists cancelled_bookings (
     agent_note text
 );
 
+create index if not exists idx_bookings_cancel_time
+    on cancelled_bookings (cancellation_time desc);
+
 create table if not exists flight_availability (
     flight_no text primary key,
     origin_airport text not null,
@@ -48,3 +51,20 @@ create table if not exists rebooking_suggestions (
     requires_agent_confirmation boolean not null default true,
     created_at timestamptz not null default now()
 );
+
+create index if not exists idx_suggestions_booking_created
+    on rebooking_suggestions (booking_id, created_at desc);
+
+create table if not exists rebooking_confirmations (
+    id uuid primary key default gen_random_uuid(),
+    booking_id text not null unique references cancelled_bookings(booking_id) on delete cascade,
+    suggestion_id uuid references rebooking_suggestions(id) on delete set null,
+    suggestion_status text not null check (suggestion_status in ('ready_to_confirm', 'split_party_confirm', 'no_option_found')),
+    confirmed_by text not null default 'Rosalind Mkhize',
+    legs_json jsonb not null default '[]'::jsonb,
+    notes text,
+    confirmed_at timestamptz not null default now()
+);
+
+create index if not exists idx_confirmations_confirmed_at
+    on rebooking_confirmations (confirmed_at desc);

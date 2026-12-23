@@ -1,5 +1,9 @@
 from app.models import Booking, FlightAvailability
-from app.rules import build_deterministic_suggestion, filter_candidate_flights
+from app.rules import (
+    build_deterministic_suggestion,
+    filter_candidate_flights,
+    validate_suggestion,
+)
 
 
 def _booking(**overrides) -> Booking:
@@ -40,26 +44,81 @@ def _flight(**overrides) -> FlightAvailability:
     return FlightAvailability(**base)
 
 
-def test_t1_eligible_single_booking() -> None:
+def test_t1_eligible_single_booking_ready_to_confirm() -> None:
     s = build_deterministic_suggestion(_booking(), [_flight()])
-    assert s.status == "proposed"
+    assert s.suggestion_status == "ready_to_confirm"
     assert s.requires_agent_confirmation is True
     assert s.pricing.fare_paid_usd == 200.00
     assert s.pricing.fare_difference_usd == 0.0
     assert s.pricing.change_fee_usd == 0.0
     assert s.legs[0].documentation_line == "STORM WAIVER DEN NOV26 - WN3001"
+    assert s.legs[0].includes_lead_passenger is True
 
 
 def test_t2_non_covered_anytime_booking() -> None:
     b = _booking(fare_class="Anytime", waiver_eligible=False)
     s = build_deterministic_suggestion(b, [_flight()])
-    assert s.status == "proposed"
+    assert s.suggestion_status == "ready_to_confirm"
     assert s.legs[0].documentation_line is None
     assert s.pricing.fare_difference_usd is None
     assert "R10" in s.rules_cited and "R13" in s.rules_cited
 
 
-def test_t3_eligible_family_of_four_split_party() -> None:
+def test_t3_family_of_four_when_best_flight_has_three_adjacent_must_split() -> None:
+    """Acceptance criteria: party_size=4 whose best flight has open_seats_adjacent_max=3
+    MUST return split_party_confirm with 3 (incl. lead) on that flight and 1 on another valid flight.
+    NEVER put all 4 on the 3-adjacent flight!"""
+    b = _booking(
+        booking_id="BKG-10011",
+        party_size=4,
+        lead_passenger_name="C. Mbeki",
+        cancelled_flight_no="WN3055",
+        destination_airport="LAX",
+        fare_paid_usd=1248.00,
+        earliest_acceptable_departure="2026-11-18T09:00:00",
+        agent_note="Party of 4 must sit together.",
+    )
+    flights = [
+        _flight(
+            flight_no="WN1088",
+            destination_airport="LAX",
+            departure_datetime="2026-11-20T07:50",
+            arrival_datetime="2026-11-20T09:20",
+            open_seats_total=15,
+            open_seats_adjacent_max=3,
+            flight_status="scheduled",
+            weather_risk_flag=False,
+        ),
+        _flight(
+            flight_no="WN1097",
+            destination_airport="LAX",
+            departure_datetime="2026-11-20T13:45",
+            arrival_datetime="2026-11-20T15:15",
+            open_seats_total=4,
+            open_seats_adjacent_max=2,
+            flight_status="scheduled",
+            weather_risk_flag=False,
+        ),
+    ]
+    s = build_deterministic_suggestion(b, flights)
+    assert s.suggestion_status == "split_party_confirm"
+    assert s.is_split is True
+    assert s.requires_agent_confirmation is True
+    assert len(s.legs) == 2
+
+    lead_leg, second_leg = s.legs
+    assert lead_leg.flight_no == "WN1088"
+    assert lead_leg.passengers_assigned == 3
+    assert lead_leg.includes_lead_passenger is True
+    assert lead_leg.open_seats_adjacent_max == 3
+    assert second_leg.flight_no == "WN1097"
+    assert second_leg.passengers_assigned == 1
+    assert second_leg.includes_lead_passenger is False
+    assert sum(leg.passengers_assigned for leg in s.legs) == 4
+    assert all(leg.documentation_line == "STORM WAIVER DEN NOV26 - WN3055" for leg in s.legs)
+
+
+def test_t3_family_of_four_no_three_adjacent_still_splits_safely() -> None:
     b = _booking(
         booking_id="BKG-10003",
         party_size=4,
@@ -71,58 +130,49 @@ def test_t3_eligible_family_of_four_split_party() -> None:
     )
     flights = [
         _flight(
-            flight_no="WN1027",
+            flight_no="WN1092",
             destination_airport="MCO",
-            departure_datetime="2026-11-18T17:45",
-            arrival_datetime="2026-11-18T23:40",
-            open_seats_total=3,
-            open_seats_adjacent_max=1,
-            flight_status="delayed",
+            departure_datetime="2026-11-20T09:00",
+            arrival_datetime="2026-11-20T14:55",
+            open_seats_total=4,
+            open_seats_adjacent_max=2,
+            flight_status="scheduled",
             weather_risk_flag=True,
         ),
         _flight(
-            flight_no="WN1052",
+            flight_no="WN1132",
             destination_airport="MCO",
-            departure_datetime="2026-11-19T09:00",
-            arrival_datetime="2026-11-19T14:55",
-            open_seats_total=2,
-            open_seats_adjacent_max=1,
-            flight_status="delayed",
+            departure_datetime="2026-11-21T09:00",
+            arrival_datetime="2026-11-21T14:55",
+            open_seats_total=3,
+            open_seats_adjacent_max=2,
+            flight_status="scheduled",
             weather_risk_flag=True,
         ),
     ]
     s = build_deterministic_suggestion(b, flights)
-    assert s.status == "proposed"
+    assert s.suggestion_status == "split_party_confirm"
     assert s.is_split is True
-    assert [leg.passengers_assigned for leg in s.legs] == [3, 1]
-    assert sum(leg.passengers_assigned for leg in s.legs) == 4
+    assert [leg.passengers_assigned for leg in s.legs] == [2, 2]
+    assert s.legs[0].includes_lead_passenger is True
     assert all(leg.documentation_line == "STORM WAIVER DEN NOV26 - WN3030" for leg in s.legs)
-    assert all(leg.delayed_flag is True for leg in s.legs)
-    assert s.pricing.fare_difference_usd == 0.0
-    assert s.pricing.change_fee_usd == 0.0
 
 
-def test_family_of_four_only_three_adjacent_seats() -> None:
-    b = _booking(
-        booking_id="BKG-10050",
-        party_size=4,
-        cancelled_flight_no="WN3041",
-        destination_airport="PHX",
-        fare_paid_usd=1056.80,
-        earliest_acceptable_departure="2026-11-18T08:30:00",
-        agent_note="Party of 4 must sit together.",
-    )
-    f = _flight(open_seats_total=7, open_seats_adjacent_max=3)
-    s = build_deterministic_suggestion(b, [f])
-    assert s.status == "proposed"
-    assert s.is_split is False
-    assert any("ADJACENCY_LIMIT" in flag for flag in s.flags)
-    assert "do not promise seat moves" in s.legs[0].seating_note.lower()
+def test_validator_rejects_putting_four_on_three_adjacent_flight() -> None:
+    b = _booking(party_size=4, destination_airport="LAX")
+    f = _flight(flight_no="WN1088", destination_airport="LAX", open_seats_total=15, open_seats_adjacent_max=3)
+    bad = build_deterministic_suggestion(_booking(party_size=1, destination_airport="LAX"), [f])
+    bad.booking_id = b.booking_id
+    bad.party_size = 4
+    bad.legs[0].passengers_assigned = 4
+    ok, reason = validate_suggestion(b, [f], bad)
+    assert ok is False
+    assert "adjacent" in (reason or "").lower()
 
 
-def test_t4_out_of_scope_nov_24_routes_to_rm() -> None:
+def test_t4_out_of_scope_nov_24_returns_no_option_and_routes_to_rm() -> None:
     s = build_deterministic_suggestion(_booking(), [_flight()], requested_departure_date="2026-11-24")
-    assert s.status == "out_of_scope"
+    assert s.suggestion_status == "no_option_found"
     assert s.route_to_revenue_management is True
     assert s.legs == []
 
@@ -130,3 +180,24 @@ def test_t4_out_of_scope_nov_24_routes_to_rm() -> None:
 def test_t5_cancelled_flight_excluded() -> None:
     cancelled = _flight(flight_no="WN1025", flight_status="cancelled", open_seats_total=10, open_seats_adjacent_max=4)
     assert filter_candidate_flights(_booking(), [cancelled]) == []
+
+
+def test_no_option_found_when_no_flights_meet_earliest_departure() -> None:
+    b = _booking(earliest_acceptable_departure="2026-11-21T20:00:00")
+    early = _flight(departure_datetime="2026-11-18T18:20", open_seats_total=7, open_seats_adjacent_max=3)
+    s = build_deterministic_suggestion(b, [early])
+    assert s.suggestion_status == "no_option_found"
+    assert s.legs == []
+    assert "no flight" in s.rationale.lower()
+
+
+def test_non_covered_split_never_gets_doc_line() -> None:
+    b = _booking(party_size=4, waiver_eligible=False, fare_class="Anytime", destination_airport="LAX")
+    flights = [
+        _flight(flight_no="WN1088", destination_airport="LAX", departure_datetime="2026-11-20T07:50", open_seats_total=15, open_seats_adjacent_max=3),
+        _flight(flight_no="WN1097", destination_airport="LAX", departure_datetime="2026-11-20T13:45", open_seats_total=4, open_seats_adjacent_max=2),
+    ]
+    s = build_deterministic_suggestion(b, flights)
+    assert s.suggestion_status == "split_party_confirm"
+    assert all(leg.documentation_line is None for leg in s.legs)
+    assert s.pricing.fare_difference_usd is None

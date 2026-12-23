@@ -1,142 +1,96 @@
-# Southwest Denver Storm Rebooking Suggestion Service
+# Southwest Denver Storm Rebooking Service & Agent Desk
 
-A FastAPI + Supabase + OpenRouter service that implements [REBOOKING_SPEC.md](./REBOOKING_SPEC.md) for the Denver Storm Waiver (Nov 2026).
+A full-stack **FastAPI + React + Supabase + OpenRouter** prototype implementing the Denver Storm Waiver (Nov 2026) rebooking assistant and single-screen agent rebooking page.
 
-> **Boundary:** This service only prepares options and displays applicable rules. It **never** overrides `waiver_eligible`, approves exceptions, assigns seat numbers, promises seat moves, or confirms a booking. Every response sets `requires_agent_confirmation: true`.
+> **Boundary:** The service and UI only suggest options, surface rules, and record the agent's decision. They **never** book flights in Southwest's systems, override `waiver_eligible`, approve exceptions, assign seat numbers, promise seat moves, or auto-confirm a split party.
 
-## Architecture
+## Key Links & Handoff Artifacts
 
-- **Database:** Supabase Postgres ([supabase/schema.sql](./supabase/schema.sql))
-  - `cancelled_bookings` (19 columns): `booking_id`, `party_size`, `lead_passenger_name`, `cancelled_flight_no`, `origin_airport`, `destination_airport`, `scheduled_departure`, `cancellation_time`, `fare_class`, `fare_paid_usd`, `waiver_eligible`, `onward_connection_flight_no`, `has_checked_bags`, `needs_wheelchair_assist`, `travels_with_infant`, `loyalty_tier`, `hotel_voucher_issued`, `earliest_acceptable_departure`, `agent_note`
-  - `flight_availability` (12 columns): `flight_no`, `origin_airport`, `destination_airport`, `departure_datetime`, `arrival_datetime`, `aircraft_type`, `open_seats_total`, `open_seats_adjacent_max`, `fare_class_open`, `base_fare_usd`, `flight_status`, `weather_risk_flag`
-  - `rebooking_suggestions`: audit log of generated suggestions (`booking_id`, `model_name`, `suggestion_json`, `requires_agent_confirmation`, `created_at`)
-- **Backend:** FastAPI ([app/main.py](./app/main.py))
+- **Rules specification:** [REBOOKING_SPEC.md](./REBOOKING_SPEC.md)
+- **Agent page acceptance criteria:** [AGENT_PAGE_ACCEPTANCE_CRITERIA.md](./AGENT_PAGE_ACCEPTANCE_CRITERIA.md)
+- **One-page minutes readout (Google Doc):** _Add public "Anyone with the link" URL before sign-off._
+- **Confirmed `split_party_confirm` screenshot:** _Open `http://127.0.0.1:5173`, confirm `BKG-10011` (`C. Mbeki`, party of 4, `DEN → LAX`), switch to **Confirmed Log**, and save the screenshot to `docs/confirmed-split-party.png`._
+
+## What's Inside
+
+- **Supabase schema & migration:** [supabase/schema.sql](./supabase/schema.sql) and [supabase/migrations/20261223000000_init_schema.sql](./supabase/migrations/20261223000000_init_schema.sql)
+  - `cancelled_bookings` (19 columns, indexed by `cancellation_time desc`)
+  - `flight_availability` (12 columns, indexed by `origin_airport, destination_airport, departure_datetime`)
+  - `rebooking_suggestions` (audit log of generated suggestions + `model_name`)
+  - `rebooking_confirmations` (records agent confirmations so confirmed bookings leave the waiting list)
+- **FastAPI rebooking service (`app/`):**
   - `GET /health`
-  - `POST /rebookings/{booking_id}/suggest` (accepts optional `requested_departure_date`, `requested_origin_airport`, `requested_destination_airport`, `use_llm`)
-- **Filtering & guardrails:** [app/rules.py](./app/rules.py) applies R2–R14 deterministically before calling the model, and [app/llm.py](./app/llm.py) re-enforces `waiver_eligible`, `requires_agent_confirmation: true`, and `documentation_line: null` for non-covered bookings.
+  - `GET /rebookings/waiting` — waiting (unconfirmed) bookings ordered newest `cancellation_time` first with each booking's latest suggestion
+  - `GET /rebookings/confirmed` — confirmed decision log
+  - `POST /rebookings/{booking_id}/suggest` — pre-filters R3–R6 in [app/rules.py](./app/rules.py), calls OpenRouter via [app/llm.py](./app/llm.py), validates all hard invariants, and saves to Supabase
+  - `POST /rebookings/{booking_id}/confirm` — records the agent's decision in `rebooking_confirmations` so the booking leaves the waiting list
+- **React Agent Rebooking Page (`frontend/`):**
+  - Single-screen master-detail workbench (`http://127.0.0.1:5173`)
+  - Every row shows `booking_id`, `lead_passenger_name`, `party_size`, `origin_airport → destination_airport`, `earliest_acceptable_departure`, exactly one suggestion, `suggestion_status` (`ready_to_confirm`, `split_party_confirm`, or `no_option_found`), and a **Confirm** button
+  - Opened booking (same screen) shows target `flight_no`, `departure_datetime`, `open_seats_total`, `open_seats_adjacent_max`, `waiver_eligible`, model rationale, waiver doc line (or `None` per R13), live open-to-confirm timer, and split-leg breakdown
+  - `no_option_found` bookings (e.g., `BKG-10035`) still open and plainly state no flight met the rules
 
-## Split-Party Suggestion Example (`BKG-10003`)
+## Verified Split-Party Suggestion (`BKG-10011` — Family of 4)
 
-Verified output from `build_deterministic_suggestion` when no single flight fits all 4 passengers (3 placed on `WN1027` + 1 on `WN1052`, both flagged delayed/weather-risk, both carrying the waiver documentation line, and zero fare difference/change fee):
+For `BKG-10011` (`C. Mbeki`, `party_size = 4`, `DEN → LAX`, `earliest_acceptable_departure: 2026-11-18T09:00:00`), no single flight has 4 adjacent seats. The best flight (`WN1088`) has `open_seats_adjacent_max = 3`, so the service returns `split_party_confirm`:
 
-```json
-{
-  "booking_id": "BKG-10003",
-  "status": "proposed",
-  "requires_agent_confirmation": true,
-  "route_to_revenue_management": false,
-  "waiver_eligible": true,
-  "party_size": 4,
-  "is_split": true,
-  "legs": [
-    {
-      "flight_no": "WN1027",
-      "origin_airport": "DEN",
-      "destination_airport": "MCO",
-      "departure_datetime": "2026-11-18T17:45",
-      "arrival_datetime": "2026-11-18T23:40",
-      "passengers_assigned": 3,
-      "fare_class_open": "Wanna Get Away",
-      "flight_status": "delayed",
-      "delayed_flag": true,
-      "weather_risk_flag": true,
-      "open_seats_total": 3,
-      "open_seats_adjacent_max": 1,
-      "seating_note": "3 open seats total, max 1 adjacent — cannot confirm all 3 seated together; do not promise seat moves.",
-      "documentation_line": "STORM WAIVER DEN NOV26 - WN3030"
-    },
-    {
-      "flight_no": "WN1052",
-      "origin_airport": "DEN",
-      "destination_airport": "MCO",
-      "departure_datetime": "2026-11-19T09:00",
-      "arrival_datetime": "2026-11-19T14:55",
-      "passengers_assigned": 1,
-      "fare_class_open": "Wanna Get Away",
-      "flight_status": "delayed",
-      "delayed_flag": true,
-      "weather_risk_flag": true,
-      "open_seats_total": 2,
-      "open_seats_adjacent_max": 1,
-      "seating_note": "2 open seats total, up to 1 adjacent — accommodates 1 passenger(s) together (no specific seat numbers assigned).",
-      "documentation_line": "STORM WAIVER DEN NOV26 - WN3030"
-    }
-  ],
-  "pricing": {
-    "fare_paid_usd": 1096.8,
-    "fare_difference_usd": 0.0,
-    "change_fee_usd": 0.0,
-    "rule_basis": "R8/R9 — Waiver eligible: fare_paid_usd carries over, no fare difference in either direction, fare class may differ, no change fee."
-  },
-  "flags": [
-    "AGENT_NOTE: Party of 4 must sit together.",
-    "DELAYED_FLIGHT: WN1027 is currently delayed (R14).",
-    "WEATHER_RISK: WN1027 has weather_risk_flag=true.",
-    "ADJACENCY_LIMIT: WN1027 has max 1 adjacent for 3 assigned passenger(s).",
-    "DELAYED_FLIGHT: WN1052 is currently delayed (R14).",
-    "WEATHER_RISK: WN1052 has weather_risk_flag=true.",
-    "SPLIT_PARTY: Proposed split (3 on WN1027 + 1 on WN1052). Customer must confirm each split leg."
-  ],
-  "agent_checklist": [
-    "Confirm customer accepts the rebooking, including each split leg.",
-    "Confirm the request is in scope (18–23 Nov 2026, original airport pair) or routed to Revenue Management.",
-    "Record the documentation line on each flight (waiver-eligible bookings only).",
-    "Verify the quoted fare position matches the Bulletin text, not memory."
-  ],
-  "rules_cited": ["R2", "R3", "R4", "R5", "R6", "R11", "R8", "R9", "R12", "R14"],
-  "rationale": "No single flight can seat all 4 passengers. Proposed split keeping the largest group together (3 on WN1027 + 1 on WN1052). Each leg passes R3–R6 and carries the waiver documentation line (R12)."
-}
+- **Leg 1 (3 passengers, including lead passenger `C. Mbeki`):** `WN1088` · `2026-11-20T07:50` · `open_seats_total: 15`, `open_seats_adjacent_max: 3` · Doc line: `STORM WAIVER DEN NOV26 - WN3055`
+- **Leg 2 (4th passenger):** `WN1097` · `2026-11-20T13:45` · `open_seats_total: 4`, `open_seats_adjacent_max: 2` · Doc line: `STORM WAIVER DEN NOV26 - WN3055`
+- Pricing: `fare_paid_usd: 1248.00`, `fare_difference_usd: 0.00`, `change_fee_usd: 0.00` (R8/R9)
+- Stays in the waiting list until the agent clicks **Confirm** (never auto-confirmed).
+
+## Key Prompt Instruction (Quoted)
+
+> "Build a single-screen React agent rebooking page backed by our FastAPI rebooking service and Supabase. Fetch all waiting (unconfirmed) cancelled bookings from Supabase via the FastAPI service, sorted by newest `cancellation_time` first. Render one row per waiting booking showing `booking_id`, `lead_passenger_name`, `party_size`, `origin_airport`, `destination_airport`, `earliest_acceptable_departure`, exactly one suggested rebooking, its `suggestion_status` (`ready_to_confirm`, `split_party_confirm`, or `no_option_found`), and a Confirm button beside it. For `split_party_confirm` (`party_size = 4`, best flight `open_seats_adjacent_max = 3`), show 3 passengers (including the lead passenger) together on that flight's `flight_no` and the 4th passenger on a second valid flight with its `flight_no` and `departure_datetime`. Clicking Confirm records the agent's decision via the FastAPI service and removes the booking from the waiting list."
+
+## Changes / Rejections Made to AI Output
+
+1. **Split-party rule fix:** The initial `app/rules.py` output placed all 4 passengers on a single flight whenever `open_seats_total >= 4`, even when `open_seats_adjacent_max` was `3`. That failed the handoff criteria, so it was rejected and replaced with mandatory `split_party_confirm` logic (plus an LLM validator) that places 3 including the lead on the primary flight and the 4th on a second valid flight closest in departure time.
+2. **Supabase client shadowing fix:** The local `supabase/` CLI folder shadowed Python's `supabase` package namespace at runtime, so `app/db.py` was refactored to call Supabase's PostgREST API directly via `httpx`.
+
+## Required Environment Variables (Names Only)
+
+Set these in a local `.env` file (gitignored — **no real keys are stored in this repo**):
+
+- `SUPABASE_URL` — Supabase project URL
+- `SUPABASE_KEY` — Supabase API key used by the FastAPI backend
+- `OPENROUTER_API_KEY` — OpenRouter API key
+- `OPENROUTER_MODEL` — OpenRouter model id (defaults to `openai/gpt-4o-mini`; use a free-tier model id if the account has no credits)
+- `OPENROUTER_BASE_URL` — OpenRouter API base URL (`https://openrouter.ai/api/v1`)
+- `VITE_API_BASE_URL` _(optional, frontend)_ — defaults to `/api` (proxied to `http://127.0.0.1:8000` by Vite)
+
+## Running Locally
+
+### 1. Backend (FastAPI + Supabase)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env   # fill in your own keys
 ```
 
-## Key Prompt Excerpt
+Create tables (run [supabase/schema.sql](./supabase/schema.sql) in the Supabase SQL Editor or `supabase db push --remote=<PROJECT_REF>`), seed the CSVs, and start FastAPI:
 
-From [app/prompt.py](./app/prompt.py):
-
-```text
-Hard filtering rules (already pre-filtered in SQL/code, never violate):
-- R2: Treat waiver_eligible as read-only truth.
-- R3: Travel must depart 2026-11-18 through 2026-11-23 inclusive.
-- R4: Keep exact origin_airport and destination_airport.
-- R5: NEVER use a flight with flight_status == 'cancelled'.
-- R6: departure_datetime must be >= earliest_acceptable_departure.
-- R7: Out-of-scope date or airport-pair requests must NOT be rebooked; set status='out_of_scope' and route_to_revenue_management=true.
-- R14: Keep delayed flights as candidates, but explicitly set delayed_flag=true and flag them so the agent can weigh the risk.
-
-Seating & party-handling rules (distinguish open_seats_total vs open_seats_adjacent_max):
-1. Prefer one flight where open_seats_total >= party_size AND open_seats_adjacent_max >= party_size.
-2. If a single flight has open_seats_total >= party_size BUT open_seats_adjacent_max < party_size
-   (e.g., family of 4 with only 3 adjacent seats), do NOT pretend all passengers sit together.
-   Explicitly flag the adjacency limit in seating_note and flags, and never promise seat moves.
-3. If no single flight fits the whole party, propose a split (R11) across valid flights that EACH pass R3–R6,
-   keeping the largest possible group together (e.g., 3+1 before 2+2).
-   Ensure sum(passengers_assigned) == party_size.
-   Every eligible split leg keeps R8–R9 and carries its own documentation_line (R12).
+```powershell
+python -m scripts.seed_supabase data/cancelled_bookings.csv data/flight_availability.csv
+python -m scripts.generate_suggestions --rules-only   # omit flag once OpenRouter credits/free model are set
+python -m uvicorn app.main:app --reload --port 8000
 ```
 
-## Setup & Usage
+### 2. Frontend (React + Vite)
 
-1. **Install dependencies:**
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   pip install -r requirements.txt
-   ```
-2. **Configure environment:**
-   ```powershell
-   Copy-Item .env.example .env
-   ```
-   Set `SUPABASE_URL`, `SUPABASE_KEY`, `OPENROUTER_API_KEY`, and optionally `OPENROUTER_MODEL`.
-3. **Create Supabase tables:**
-   Run [supabase/schema.sql](./supabase/schema.sql) in the Supabase SQL Editor.
-4. **Seed CSV data:**
-   ```powershell
-   python -m scripts.seed_supabase data/cancelled_bookings.csv data/flight_availability.csv
-   ```
-5. **Run the API:**
-   ```powershell
-   uvicorn app.main:app --reload
-   ```
-6. **Run acceptance tests (T1–T5 + adjacency limit):**
-   ```powershell
-   python -c "import importlib; t = importlib.import_module('tests.test_rules'); [getattr(t, n)() for n in sorted(dir(t)) if n.startswith('test_')]; print('ALL 6 TESTS PASSED')"
-   ```
+```powershell
+cd frontend
+npm install
+npm run dev -- --port 5173
+```
+
+Open `http://127.0.0.1:5173`.
+
+### 3. Tests
+
+```powershell
+python -c "import importlib; t = importlib.import_module('tests.test_rules'); names = sorted(n for n in dir(t) if n.startswith('test_')); [getattr(t, n)() for n in names]; print(f'ALL {len(names)} BACKEND TESTS PASSED')"
+cd frontend; npm run build
+```

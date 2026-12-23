@@ -7,3 +7,8 @@ __pycache__/
 venv/
 .pytest_cache/
 .DS_Store
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+supabase/.temp/

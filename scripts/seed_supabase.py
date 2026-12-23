@@ -3,7 +3,7 @@
 import csv
 import sys
 from pathlib import Path
-from app.db import get_supabase
+from app.db import upsert_rows
 
 
 def _to_bool(val: str) -> bool:
@@ -79,9 +79,8 @@ def main() -> None:
     bookings = load_bookings(Path(sys.argv[1]))
     flights = load_flights(Path(sys.argv[2]))
 
-    sb = get_supabase()
-    sb.table("cancelled_bookings").upsert(bookings).execute()
-    sb.table("flight_availability").upsert(flights).execute()
+    upsert_rows("cancelled_bookings", bookings, on_conflict="booking_id")
+    upsert_rows("flight_availability", flights, on_conflict="flight_no")
     print(f"Upserted {len(bookings)} bookings and {len(flights)} flights.")
 
 
