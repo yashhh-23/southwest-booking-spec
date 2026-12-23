@@ -36,7 +36,8 @@ A full-stack **FastAPI + React + Supabase + OpenRouter** prototype implementing 
 For `BKG-10011` (`C. Mbeki`, `party_size = 4`, `DEN → LAX`, `earliest_acceptable_departure: 2026-11-18T09:00:00`), no single flight has 4 adjacent seats. The best flight (`WN1088`) has `open_seats_adjacent_max = 3`, so the service returns `split_party_confirm`:
 
 - **Leg 1 (3 passengers, including lead passenger `C. Mbeki`):** `WN1088` · `2026-11-20T07:50` · `open_seats_total: 15`, `open_seats_adjacent_max: 3` · Doc line: `STORM WAIVER DEN NOV26 - WN3055`
-- **Leg 2 (4th passenger):** `WN1017` · `2026-11-18T13:45` · `open_seats_total: 3`, `open_seats_adjacent_max: 2` · Doc line: `STORM WAIVER DEN NOV26 - WN3055` (`model_name: openai/gpt-4o-mini`)
+- **Leg 2 (4th passenger, closest valid flight):** `WN1097` · `2026-11-20T13:45` (`5 hrs 55 mins` later) · `open_seats_total: 4`, `open_seats_adjacent_max: 2` · Doc line: `STORM WAIVER DEN NOV26 - WN3055`
+- **Closest-flight guard & UI gap warning:** `validate_suggestion` rejects a split when a closer valid flight of equal or better delay/weather status exists (e.g., rejects `WN1017`, `1 day 18 hrs` earlier, when `WN1097` is available). The opened booking displays the exact split-flight time gap in the leg breakdown and above the **Confirm Split Rebooking** button, turning amber when the gap exceeds 6 hours.
 - Pricing: `fare_paid_usd: 1248.00`, `fare_difference_usd: 0.00`, `change_fee_usd: 0.00` (R8/R9)
 - Stays in the waiting list until the agent clicks **Confirm** (never auto-confirmed).
 

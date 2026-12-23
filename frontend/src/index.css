@@ -678,6 +678,33 @@ body,
   color: var(--ink-muted);
 }
 
+.split-gap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.split-gap-line {
+  padding: 6px 9px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink-secondary);
+}
+
+.split-gap-line.warning {
+  background: var(--amber-bg);
+  border-color: var(--amber-border);
+  color: #7a2e0e;
+}
+
+.footer-gap-wrap {
+  margin-bottom: 8px;
+}
+
 /* Alerts */
 .notice {
   padding: 9px 11px;

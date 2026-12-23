@@ -29,7 +29,7 @@ Seating & exact status enum (suggestion_status MUST be one of: ready_to_confirm,
 2. split_party_confirm: If NO single flight has open_seats_adjacent_max >= party_size, DO NOT put the whole party on one flight (e.g., NEVER put 4 passengers on a flight with open_seats_adjacent_max=3).
    Instead split across 2+ distinct valid flights in candidate_flights_passing_R3_R6:
    - Seat the largest adjacent block (up to party_size - 1, never exceeding open_seats_adjacent_max or open_seats_total) WITH includes_lead_passenger=true on the primary flight.
-   - Place the remaining passenger(s) on another valid flight(s) with passengers_assigned <= open_seats_total.
+   - Place the remaining passenger(s) on another valid flight(s) with passengers_assigned <= open_seats_total, preferring the on-time, no-weather-risk flight CLOSEST in departure time to the lead flight (do not pick a flight days away when a closer valid flight exists).
    - Set is_split=true and ensure sum(passengers_assigned) == party_size.
 3. no_option_found: If no flight or valid split can seat the full party, set legs=[], is_split=false, and explain plainly that no flight met the rules.
 

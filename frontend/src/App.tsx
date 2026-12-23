@@ -11,6 +11,8 @@ import {
   formatElapsed,
   formatLocalDateTime,
   formatUsd,
+  getSplitLegGaps,
+  SPLIT_GAP_WARNING_HOURS,
 } from './format'
 import type {
   ConfirmationRecord,
@@ -172,6 +174,13 @@ export default function App() {
     [items, selectedId],
   )
 
+  const selectedSplitGaps = useMemo(() => {
+    if (!selectedItem || selectedItem.suggestion.suggestion_status !== 'split_party_confirm') {
+      return []
+    }
+    return getSplitLegGaps(selectedItem.suggestion.legs, selectedItem.booking.party_size)
+  }, [selectedItem])
+
   const handleConfirm = async (
     item: WaitingBookingItem,
     e?: React.MouseEvent<HTMLButtonElement>,
@@ -273,6 +282,8 @@ export default function App() {
             No Option <strong>{counts.none}</strong>
           </span>
           <input
+            id="agent-name-input"
+            name="agentName"
             type="text"
             className="agent-tag"
             aria-label="Signed-in agent name"
@@ -289,6 +300,8 @@ export default function App() {
           <div className="toolbar">
             <div className="toolbar-group">
               <input
+                id="queue-search-input"
+                name="queueSearch"
                 type="search"
                 className="search-input"
                 placeholder="Search booking, name, airport, flight..."
@@ -705,6 +718,20 @@ export default function App() {
                                   </div>
                                 )
                               })}
+
+                              {selectedSplitGaps.length > 0 && (
+                                <div className="split-gap-list" aria-label="Split flight time gap">
+                                  {selectedSplitGaps.map((gap) => (
+                                    <div
+                                      key={gap.key}
+                                      className={`split-gap-line ${gap.isWarning ? 'warning' : ''}`}
+                                    >
+                                      {gap.isWarning ? `Gap warning (> ${SPLIT_GAP_WARNING_HOURS} hrs): ` : 'Time gap: '}
+                                      {gap.text}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </>
                           )}
                         </div>
@@ -778,6 +805,19 @@ export default function App() {
                     </div>
 
                     <div className="detail-footer">
+                      {selectedSplitGaps.length > 0 && (
+                        <div className="footer-gap-wrap">
+                          {selectedSplitGaps.map((gap) => (
+                            <div
+                              key={`footer-${gap.key}`}
+                              className={`split-gap-line ${gap.isWarning ? 'warning' : ''}`}
+                            >
+                              {gap.isWarning ? `Warning (> ${SPLIT_GAP_WARNING_HOURS} hrs): ` : 'Split gap: '}
+                              {gap.text}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                       <div className="footer-actions">
                         <button
                           type="button"

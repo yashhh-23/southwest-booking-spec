@@ -303,3 +303,105 @@ def test_infant_flag_explains_open_policy() -> None:
     b = _booking(travels_with_infant=True)
     s = build_deterministic_suggestion(b, [_flight()])
     assert any("lap infant" in flag.lower() for flag in s.flags)
+
+
+def _bkg_10011_and_lax_flights() -> tuple[Booking, list[FlightAvailability]]:
+    b = _booking(
+        booking_id="BKG-10011",
+        party_size=4,
+        lead_passenger_name="C. Mbeki",
+        cancelled_flight_no="WN3055",
+        origin_airport="DEN",
+        destination_airport="LAX",
+        fare_paid_usd=1248.00,
+        earliest_acceptable_departure="2026-11-18T09:00:00",
+        agent_note="Party of 4 must sit together.",
+    )
+    flights = [
+        _flight(
+            flight_no="WN1017",
+            origin_airport="DEN",
+            destination_airport="LAX",
+            departure_datetime="2026-11-18T13:45",
+            arrival_datetime="2026-11-18T15:15",
+            open_seats_total=3,
+            open_seats_adjacent_max=2,
+            flight_status="scheduled",
+            weather_risk_flag=False,
+        ),
+        _flight(
+            flight_no="WN1088",
+            origin_airport="DEN",
+            destination_airport="LAX",
+            departure_datetime="2026-11-20T07:50",
+            arrival_datetime="2026-11-20T09:20",
+            open_seats_total=15,
+            open_seats_adjacent_max=3,
+            flight_status="scheduled",
+            weather_risk_flag=False,
+        ),
+        _flight(
+            flight_no="WN1097",
+            origin_airport="DEN",
+            destination_airport="LAX",
+            departure_datetime="2026-11-20T13:45",
+            arrival_datetime="2026-11-20T15:15",
+            open_seats_total=4,
+            open_seats_adjacent_max=2,
+            flight_status="scheduled",
+            weather_risk_flag=False,
+        ),
+    ]
+    return b, flights
+
+
+def test_bkg_10011_split_picks_closest_wn1097_over_wn1017() -> None:
+    b, flights = _bkg_10011_and_lax_flights()
+    s = build_deterministic_suggestion(b, flights)
+    assert s.suggestion_status == "split_party_confirm"
+    assert [(leg.flight_no, leg.passengers_assigned, leg.includes_lead_passenger) for leg in s.legs] == [
+        ("WN1088", 3, True),
+        ("WN1097", 1, False),
+    ]
+
+
+def test_validator_rejects_wn1017_when_closer_wn1097_exists() -> None:
+    b, flights = _bkg_10011_and_lax_flights()
+    wn1088 = next(f for f in flights if f.flight_no == "WN1088")
+    wn1017 = next(f for f in flights if f.flight_no == "WN1017")
+    far_split = build_deterministic_suggestion(b, [wn1088, wn1017])
+    assert [leg.flight_no for leg in far_split.legs] == ["WN1088", "WN1017"]
+
+    ok, reason = validate_suggestion(b, flights, far_split)
+    assert ok is False
+    assert "WN1097" in (reason or "")
+    assert "WN1017" in (reason or "")
+
+
+def test_validator_accepts_wn1088_and_wn1097_closest_split() -> None:
+    b, flights = _bkg_10011_and_lax_flights()
+    s = build_deterministic_suggestion(b, flights)
+    ok, reason = validate_suggestion(b, flights, s)
+    assert ok is True
+    assert reason is None
+
+
+def test_validator_does_not_force_closer_delayed_flight() -> None:
+    b, flights = _bkg_10011_and_lax_flights()
+    wn1088 = next(f for f in flights if f.flight_no == "WN1088")
+    wn1097 = next(f for f in flights if f.flight_no == "WN1097")
+    closer_delayed = _flight(
+        flight_no="WN1089",
+        origin_airport="DEN",
+        destination_airport="LAX",
+        departure_datetime="2026-11-20T09:00",
+        arrival_datetime="2026-11-20T10:30",
+        open_seats_total=4,
+        open_seats_adjacent_max=2,
+        flight_status="delayed",
+        weather_risk_flag=False,
+    )
+    chosen = build_deterministic_suggestion(b, [wn1088, wn1097])
+    ok, reason = validate_suggestion(b, [wn1088, wn1097, closer_delayed], chosen)
+    assert ok is True
+    assert reason is None

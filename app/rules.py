@@ -469,6 +469,20 @@ def build_deterministic_suggestion(
     )
 
 
+def _format_gap(seconds: float) -> str:
+    total_mins = int(round(abs(seconds) / 60))
+    days, rem = divmod(total_mins, 1440)
+    hours, mins = divmod(rem, 60)
+    parts: list[str] = []
+    if days:
+        parts.append(f"{days} day" if days == 1 else f"{days} days")
+    if hours:
+        parts.append(f"{hours} hr" if hours == 1 else f"{hours} hrs")
+    if not days and (mins or not parts):
+        parts.append(f"{mins} min" if mins == 1 else f"{mins} mins")
+    return " ".join(parts)
+
+
 def validate_suggestion(
     booking: Booking,
     candidates: list[FlightAvailability],
@@ -535,5 +549,39 @@ def validate_suggestion(
                 f"Lead leg {lead_leg.flight_no} assigns {lead_leg.passengers_assigned} passengers "
                 f"but only {lead_flight.open_seats_adjacent_max} adjacent seats are available."
             )
+
+        # Reject split when a closer valid flight of equal or better status/weather exists
+        lead_dt = parse_dt(lead_flight.departure_datetime)
+        for sec_leg in suggestion.legs:
+            if sec_leg.flight_no == lead_leg.flight_no:
+                continue
+            sec_flight = by_no[sec_leg.flight_no]
+            chosen_gap = abs((parse_dt(sec_flight.departure_datetime) - lead_dt).total_seconds())
+            sec_quality = (sec_flight.flight_status == "delayed", sec_flight.weather_risk_flag)
+            sec_keeps_adj = sec_flight.open_seats_adjacent_max >= sec_leg.passengers_assigned
+
+            closer_alt: Optional[tuple[float, FlightAvailability]] = None
+            for alt in candidates:
+                if alt.flight_no in seen:
+                    continue
+                if alt.open_seats_total < sec_leg.passengers_assigned:
+                    continue
+                if sec_leg.passengers_assigned > 1 and sec_keeps_adj and alt.open_seats_adjacent_max < sec_leg.passengers_assigned:
+                    continue
+                alt_quality = (alt.flight_status == "delayed", alt.weather_risk_flag)
+                if alt_quality > sec_quality:
+                    continue
+                alt_gap = abs((parse_dt(alt.departure_datetime) - lead_dt).total_seconds())
+                if alt_gap < chosen_gap:
+                    if closer_alt is None or alt_gap < closer_alt[0]:
+                        closer_alt = (alt_gap, alt)
+
+            if closer_alt is not None:
+                alt_gap, alt = closer_alt
+                return False, (
+                    f"Split leg {sec_leg.flight_no} departs {_format_gap(chosen_gap)} from lead flight "
+                    f"{lead_leg.flight_no}, but closer valid flight {alt.flight_no} departs "
+                    f"{_format_gap(alt_gap)} away."
+                )
 
     return True, None
