@@ -33,7 +33,46 @@ Seating & exact status enum (suggestion_status MUST be one of: ready_to_confirm,
    - Set is_split=true and ensure sum(passengers_assigned) == party_size.
 3. no_option_found: If no flight or valid split can seat the full party, set legs=[], is_split=false, and explain plainly that no flight met the rules.
 
-Keep rationale concise (1-2 plain sentences for an agent deciding quickly). Return ONLY valid JSON matching the RebookingSuggestion schema."""
+Keep rationale concise (1-2 plain sentences for an agent deciding quickly). Return ONLY valid JSON with these EXACT keys and types:
+{
+  "booking_id": "<booking_id>",
+  "suggestion_status": "ready_to_confirm" | "split_party_confirm" | "no_option_found",
+  "requires_agent_confirmation": true,
+  "route_to_revenue_management": false,
+  "waiver_eligible": true | false,
+  "party_size": <int>,
+  "is_split": true | false,
+  "legs": [
+    {
+      "flight_no": "<WNxxxx>",
+      "origin_airport": "<IATA>",
+      "destination_airport": "<IATA>",
+      "departure_datetime": "<ISO datetime>",
+      "arrival_datetime": "<ISO datetime>",
+      "passengers_assigned": <int>,
+      "includes_lead_passenger": true | false,
+      "seated_together": true | false,
+      "fare_class_open": "<fare class>",
+      "flight_status": "scheduled" | "delayed",
+      "delayed_flag": true | false,
+      "weather_risk_flag": true | false,
+      "open_seats_total": <int>,
+      "open_seats_adjacent_max": <int>,
+      "seating_note": "<plain note on seats/adjacency>",
+      "documentation_line": "STORM WAIVER DEN NOV26 - <cancelled_flight_no>" | null
+    }
+  ],
+  "pricing": {
+    "fare_paid_usd": <float>,
+    "fare_difference_usd": 0.0 | null,
+    "change_fee_usd": 0.0,
+    "rule_basis": "<brief rule basis>"
+  },
+  "flags": ["<short flag strings>"],
+  "agent_checklist": ["<checklist strings>"],
+  "rules_cited": ["R2", "R3", "R4", "R5", "R6"],
+  "rationale": "<1-2 plain sentences explaining why>"
+}"""
 
 
 def build_user_prompt(booking: Booking, candidates: list[FlightAvailability]) -> str:

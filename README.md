@@ -36,7 +36,7 @@ A full-stack **FastAPI + React + Supabase + OpenRouter** prototype implementing 
 For `BKG-10011` (`C. Mbeki`, `party_size = 4`, `DEN → LAX`, `earliest_acceptable_departure: 2026-11-18T09:00:00`), no single flight has 4 adjacent seats. The best flight (`WN1088`) has `open_seats_adjacent_max = 3`, so the service returns `split_party_confirm`:
 
 - **Leg 1 (3 passengers, including lead passenger `C. Mbeki`):** `WN1088` · `2026-11-20T07:50` · `open_seats_total: 15`, `open_seats_adjacent_max: 3` · Doc line: `STORM WAIVER DEN NOV26 - WN3055`
-- **Leg 2 (4th passenger):** `WN1097` · `2026-11-20T13:45` · `open_seats_total: 4`, `open_seats_adjacent_max: 2` · Doc line: `STORM WAIVER DEN NOV26 - WN3055`
+- **Leg 2 (4th passenger):** `WN1017` · `2026-11-18T13:45` · `open_seats_total: 3`, `open_seats_adjacent_max: 2` · Doc line: `STORM WAIVER DEN NOV26 - WN3055` (`model_name: openai/gpt-4o-mini`)
 - Pricing: `fare_paid_usd: 1248.00`, `fare_difference_usd: 0.00`, `change_fee_usd: 0.00` (R8/R9)
 - Stays in the waiting list until the agent clicks **Confirm** (never auto-confirmed).
 
@@ -75,7 +75,7 @@ Create tables (run `supabase/migrations/20261223000000_init_schema.sql` via `sup
 
 ```powershell
 python -m scripts.seed_supabase data/cancelled_bookings.csv data/flight_availability.csv
-python -m scripts.generate_suggestions --rules-only   # required so every row has a stored suggestion; omit flag once OpenRouter credits/free model are set
+python -m scripts.generate_suggestions   # generates & stores one OpenRouter suggestion per booking (add --rules-only for offline testing)
 python -m uvicorn app.main:app --reload --port 8000
 ```
 
