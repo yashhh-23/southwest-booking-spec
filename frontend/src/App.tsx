@@ -25,9 +25,6 @@ const AGENT_STORAGE_KEY = 'sw_rebooking_agent_name'
 
 function renderSuggestionCell(item: WaitingBookingItem) {
   const s = item.suggestion
-  if (!s) {
-    return <span className="suggestion-summary muted">Pending generation</span>
-  }
   if (s.suggestion_status === 'no_option_found' || s.legs.length === 0) {
     return (
       <div className="suggestion-summary">
@@ -411,8 +408,8 @@ export default function App() {
                           </td>
                           <td>{renderSuggestionCell(item)}</td>
                           <td>
-                            <span className={`status-badge ${st ?? 'pending'}`}>
-                              {st ?? 'pending'}
+                            <span className={`status-badge ${st}`}>
+                              {st}
                             </span>
                             {item.routed_to_rm && (
                               <div className="inline-tags">
@@ -554,6 +551,30 @@ export default function App() {
                           {selectedItem.booking.agent_note && (
                             <div className="notice blue" style={{ marginTop: 10 }}>
                               <strong>Agent note:</strong> {selectedItem.booking.agent_note}
+                            </div>
+                          )}
+
+                          {selectedItem.booking.travels_with_infant && (
+                            <div className="notice amber" style={{ marginTop: 8 }}>
+                              <strong>Infant on booking (policy open):</strong> Confirm whether the
+                              infant travels as a lap infant or occupies a ticketed seat before
+                              confirming
+                              {selectedItem.suggestion.is_split
+                                ? ' — do not place an unaccompanied infant on a split leg.'
+                                : '.'}
+                            </div>
+                          )}
+
+                          {selectedItem.booking.onward_connection_flight_no && (
+                            <div className="notice amber" style={{ marginTop: 8 }}>
+                              <strong>
+                                Onward connection ({selectedItem.booking.onward_connection_flight_no}):
+                              </strong>{' '}
+                              {selectedItem.suggestion.flags.some((f) =>
+                                f.startsWith('ONWARD_CONNECTION_MISSED'),
+                              )
+                                ? 'Connection buffer is under 45 minutes — do not confirm without resolving the onward leg.'
+                                : 'Flight not present in seat availability feed — verify arrival time leaves sufficient connection buffer before confirming.'}
                             </div>
                           )}
                         </div>

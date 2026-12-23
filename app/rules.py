@@ -58,6 +58,9 @@ def is_out_of_scope(
     return None
 
 
+MINIMUM_CONNECTION_MINUTES = 45
+
+
 def filter_candidate_flights(
     booking: Booking, flights: list[FlightAvailability]
 ) -> list[FlightAvailability]:
@@ -82,11 +85,12 @@ def filter_candidate_flights(
 
         candidates.append(f)
 
+    # Prefer on-time (scheduled) flights before delayed flights (R14), then no weather risk, then earliest departure
     candidates.sort(
         key=lambda f: (
-            parse_dt(f.departure_datetime),
             f.flight_status == "delayed",
             f.weather_risk_flag,
+            parse_dt(f.departure_datetime),
         )
     )
     return candidates
@@ -155,20 +159,56 @@ def _make_leg(
     )
 
 
-def _collect_booking_flags(booking: Booking) -> list[str]:
+def _collect_booking_flags(
+    booking: Booking,
+    all_flights: Optional[list[FlightAvailability]] = None,
+) -> list[str]:
     flags: list[str] = []
     if booking.agent_note:
         flags.append(f"AGENT_NOTE: {booking.agent_note}")
     if booking.needs_wheelchair_assist:
         flags.append("WHEELCHAIR_ASSIST_REQUIRED")
     if booking.travels_with_infant:
-        flags.append("TRAVELS_WITH_INFANT")
-    if booking.onward_connection_flight_no:
         flags.append(
-            f"ONWARD_CONNECTION_UNVERIFIED: {booking.onward_connection_flight_no} "
-            "(not in flight_availability; agent must verify connection time before confirming)."
+            "TRAVELS_WITH_INFANT: Spec does not specify lap infant vs. ticketed seat — "
+            "confirm with customer before confirming (do not place an unaccompanied infant on a split leg)."
         )
+    if booking.onward_connection_flight_no:
+        onward = next(
+            (f for f in (all_flights or []) if f.flight_no == booking.onward_connection_flight_no),
+            None,
+        )
+        if onward is None:
+            flags.append(
+                f"ONWARD_CONNECTION_UNVERIFIED: {booking.onward_connection_flight_no} "
+                "is not in flight_availability; agent must confirm the new arrival leaves sufficient connection time."
+            )
     return flags
+
+
+def _check_onward_connection(
+    flags: list[str],
+    booking: Booking,
+    leg: SuggestedLeg,
+    all_flights: Optional[list[FlightAvailability]] = None,
+) -> None:
+    if not booking.onward_connection_flight_no or not all_flights:
+        return
+    onward = next(
+        (f for f in all_flights if f.flight_no == booking.onward_connection_flight_no),
+        None,
+    )
+    if onward is None:
+        return
+    arr = parse_dt(leg.arrival_datetime)
+    onward_dep = parse_dt(onward.departure_datetime)
+    buffer_mins = int((onward_dep - arr).total_seconds() // 60)
+    if buffer_mins < MINIMUM_CONNECTION_MINUTES:
+        flags.append(
+            f"ONWARD_CONNECTION_MISSED: {leg.flight_no} arrives {leg.arrival_datetime} leaving "
+            f"{buffer_mins} min before {onward.flight_no} departs {onward.departure_datetime} "
+            f"(minimum {MINIMUM_CONNECTION_MINUTES} min required)."
+        )
 
 
 def _add_flight_flags(flags: list[str], flight: FlightAvailability, assigned: int) -> None:
@@ -267,7 +307,9 @@ def build_deterministic_suggestion(
     requested_departure_date: Optional[str] = None,
     requested_origin_airport: Optional[str] = None,
     requested_destination_airport: Optional[str] = None,
+    all_flights: Optional[list[FlightAvailability]] = None,
 ) -> RebookingSuggestion:
+    lookup_flights = all_flights if all_flights is not None else flights
     oos_reason = is_out_of_scope(
         booking,
         requested_departure_date=requested_departure_date,
@@ -292,7 +334,7 @@ def build_deterministic_suggestion(
         )
 
     candidates = filter_candidate_flights(booking, flights)
-    flags = _collect_booking_flags(booking)
+    flags = _collect_booking_flags(booking, lookup_flights)
 
     if not candidates:
         return RebookingSuggestion(
@@ -319,27 +361,36 @@ def build_deterministic_suggestion(
     ]
     if full_adj:
         chosen = full_adj[0]
+        leg = _make_leg(booking, chosen, booking.party_size, includes_lead=True)
         _add_flight_flags(flags, chosen, booking.party_size)
+        _check_onward_connection(flags, booking, leg, lookup_flights)
         rules = ["R2", "R3", "R4", "R5", "R6"] + (
             ["R8", "R9", "R12"] if booking.waiver_eligible else ["R10", "R13"]
         )
         if chosen.flight_status == "delayed":
             rules.append("R14")
+            rationale = (
+                f"Selected {chosen.flight_no} ({chosen.open_seats_total} open, {chosen.open_seats_adjacent_max} adjacent). "
+                "Note: this flight is currently DELAYED (R14) — no on-time flight met the route, departure, and seat rules; "
+                "agent must weigh delay risk before confirming."
+            )
+        else:
+            rationale = (
+                f"Earliest on-time valid flight {chosen.flight_no} has {chosen.open_seats_total} open seats "
+                f"({chosen.open_seats_adjacent_max} adjacent) and meets route, status, and departure rules."
+            )
         return RebookingSuggestion(
             booking_id=booking.booking_id,
             suggestion_status="ready_to_confirm",
             waiver_eligible=booking.waiver_eligible,
             party_size=booking.party_size,
             is_split=False,
-            legs=[_make_leg(booking, chosen, booking.party_size, includes_lead=True)],
+            legs=[leg],
             pricing=build_pricing(booking),
             flags=flags,
             agent_checklist=AGENT_CHECKLIST,
             rules_cited=rules,
-            rationale=(
-                f"Earliest valid flight {chosen.flight_no} has {chosen.open_seats_total} open seats "
-                f"({chosen.open_seats_adjacent_max} adjacent) and meets route, status, and departure rules."
-            ),
+            rationale=rationale,
             model_name="rules-engine",
         )
 
@@ -350,8 +401,10 @@ def build_deterministic_suggestion(
         if split_plan:
             legs: list[SuggestedLeg] = []
             for f, assigned, includes_lead in split_plan:
-                legs.append(_make_leg(booking, f, assigned, includes_lead=includes_lead))
+                leg = _make_leg(booking, f, assigned, includes_lead=includes_lead)
+                legs.append(leg)
                 _add_flight_flags(flags, f, assigned)
+                _check_onward_connection(flags, booking, leg, lookup_flights)
 
             split_summary = " + ".join(
                 f"{leg.passengers_assigned}{' (incl. lead)' if leg.includes_lead_passenger else ''} on {leg.flight_no}"
@@ -363,10 +416,16 @@ def build_deterministic_suggestion(
             rules = ["R2", "R3", "R4", "R5", "R6", "R11"] + (
                 ["R8", "R9", "R12"] if booking.waiver_eligible else ["R10", "R13"]
             )
-            if any(leg.delayed_flag for leg in legs):
+            delayed_legs = [leg.flight_no for leg in legs if leg.delayed_flag]
+            if delayed_legs:
                 rules.append("R14")
 
             lead_leg = legs[0]
+            delay_note = (
+                f" Caution: {', '.join(delayed_legs)} currently DELAYED (R14); weigh risk before confirming."
+                if delayed_legs
+                else ""
+            )
             return RebookingSuggestion(
                 booking_id=booking.booking_id,
                 suggestion_status="split_party_confirm",
@@ -382,7 +441,7 @@ def build_deterministic_suggestion(
                     f"No single flight has {booking.party_size} adjacent seats together. Placed {lead_leg.passengers_assigned} "
                     f"(including lead passenger) on {lead_leg.flight_no} (max {lead_leg.open_seats_adjacent_max} adjacent) "
                     f"and split the remaining {booking.party_size - lead_leg.passengers_assigned} onto valid flight(s) "
-                    "passing the same departure, status, seat, and waiver rules."
+                    f"passing the same departure, status, seat, and waiver rules.{delay_note}"
                 ),
                 model_name="rules-engine",
             )

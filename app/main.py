@@ -71,6 +71,7 @@ def list_waiting_bookings(
         bid for bid, row in status_map.items() if row.get("suggestion_status") != "no_option_found"
     }
     flights_by_route: dict[tuple[str, str], list] | None = None
+    all_flights_cache = None
 
     waiting_items: list[WaitingBookingItem] = []
     for booking in bookings:
@@ -79,15 +80,18 @@ def list_waiting_bookings(
         suggestion = latest_suggestions.get(booking.booking_id)
         if suggestion is None:
             if flights_by_route is None:
+                all_flights_cache = fetch_all_flights()
                 flights_by_route = {}
-                for f in fetch_all_flights():
+                for f in all_flights_cache:
                     flights_by_route.setdefault(
                         (f.origin_airport.upper(), f.destination_airport.upper()), []
                     ).append(f)
             route_flights = flights_by_route.get(
                 (booking.origin_airport.upper(), booking.destination_airport.upper()), []
             )
-            suggestion = build_deterministic_suggestion(booking, route_flights)
+            suggestion = build_deterministic_suggestion(
+                booking, route_flights, all_flights=all_flights_cache
+            )
         rm_row = status_map.get(booking.booking_id)
         is_routed_rm = bool(rm_row and rm_row.get("suggestion_status") == "no_option_found")
         waiting_items.append(

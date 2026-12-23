@@ -71,11 +71,11 @@ pip install -r requirements.txt
 Copy-Item .env.example .env   # fill in your own keys
 ```
 
-Create tables (run [supabase/schema.sql](./supabase/schema.sql) in the Supabase SQL Editor or `supabase db push --remote=<PROJECT_REF>`), seed the CSVs, and start FastAPI:
+Create tables (run `supabase/migrations/20261223000000_init_schema.sql` via `supabase db push --remote=<PROJECT_REF>` or the Supabase SQL Editor), seed the CSVs, **generate one suggestion per booking**, and start FastAPI:
 
 ```powershell
 python -m scripts.seed_supabase data/cancelled_bookings.csv data/flight_availability.csv
-python -m scripts.generate_suggestions --rules-only   # omit flag once OpenRouter credits/free model are set
+python -m scripts.generate_suggestions --rules-only   # required so every row has a stored suggestion; omit flag once OpenRouter credits/free model are set
 python -m uvicorn app.main:app --reload --port 8000
 ```
 

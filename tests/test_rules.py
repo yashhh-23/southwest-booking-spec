@@ -247,3 +247,59 @@ def test_onward_connection_flagged_unverified() -> None:
     b = _booking(onward_connection_flight_no="WN3101")
     s = build_deterministic_suggestion(b, [_flight()])
     assert any("ONWARD_CONNECTION_UNVERIFIED" in flag for flag in s.flags)
+
+
+def test_onward_connection_missed_when_buffer_under_45_minutes() -> None:
+    b = _booking(onward_connection_flight_no="WN2000")
+    leg = _flight(departure_datetime="2026-11-18T18:20", arrival_datetime="2026-11-18T20:15")
+    onward = _flight(
+        flight_no="WN2000",
+        origin_airport="PHX",
+        destination_airport="SAN",
+        departure_datetime="2026-11-18T20:40",
+        arrival_datetime="2026-11-18T21:55",
+    )
+    s = build_deterministic_suggestion(b, [leg], all_flights=[leg, onward])
+    assert any("ONWARD_CONNECTION_MISSED" in flag for flag in s.flags)
+
+
+def test_on_time_flight_beats_earlier_delayed_flight() -> None:
+    b = _booking(earliest_acceptable_departure="2026-11-18T08:00:00")
+    delayed = _flight(
+        flight_no="WN1002",
+        departure_datetime="2026-11-18T09:00",
+        flight_status="delayed",
+        open_seats_total=4,
+        open_seats_adjacent_max=4,
+    )
+    ontime = _flight(
+        flight_no="WN1004",
+        departure_datetime="2026-11-18T13:00",
+        flight_status="scheduled",
+        open_seats_total=4,
+        open_seats_adjacent_max=4,
+    )
+    s = build_deterministic_suggestion(b, [delayed, ontime])
+    assert s.legs[0].flight_no == "WN1004"
+    assert "on-time" in s.rationale.lower()
+
+
+def test_delayed_only_option_rationale_warns_explicitly() -> None:
+    b = _booking(earliest_acceptable_departure="2026-11-18T08:00:00")
+    delayed = _flight(
+        flight_no="WN1111",
+        departure_datetime="2026-11-20T17:10",
+        flight_status="delayed",
+        open_seats_total=3,
+        open_seats_adjacent_max=3,
+    )
+    s = build_deterministic_suggestion(b, [delayed])
+    assert s.legs[0].flight_no == "WN1111"
+    assert "delayed" in s.rationale.lower()
+    assert "no on-time flight" in s.rationale.lower()
+
+
+def test_infant_flag_explains_open_policy() -> None:
+    b = _booking(travels_with_infant=True)
+    s = build_deterministic_suggestion(b, [_flight()])
+    assert any("lap infant" in flag.lower() for flag in s.flags)
