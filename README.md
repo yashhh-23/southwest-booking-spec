@@ -8,7 +8,7 @@ A full-stack **FastAPI + React + Supabase + OpenRouter** prototype implementing 
 
 - **Rules specification:** [REBOOKING_SPEC.md](./REBOOKING_SPEC.md)
 - **Agent page acceptance criteria:** [AGENT_PAGE_ACCEPTANCE_CRITERIA.md](./AGENT_PAGE_ACCEPTANCE_CRITERIA.md)
-- **One-page minutes readout (Google Doc):** _Add public "Anyone with the link" URL before sign-off._
+- **One-page minutes readout (Google Doc):** [Denver Storm Waiver (Nov 2026) — Rebooking Desk Minutes Readout](https://docs.google.com/document/d/1Z9dOcP5bk1Mf_2g5YQ1A5yKXctooT2pz4BMDYUB-0kQ/edit?usp=drivesdk)
 - **Confirmed `split_party_confirm` screenshot:** ![Confirmed split_party_confirm for BKG-10011](./docs/confirmed-split-party.png)
 
 ## What's Inside
