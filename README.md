@@ -9,7 +9,7 @@ A full-stack **FastAPI + React + Supabase + OpenRouter** prototype implementing 
 - **Rules specification:** [REBOOKING_SPEC.md](./REBOOKING_SPEC.md)
 - **Agent page acceptance criteria:** [AGENT_PAGE_ACCEPTANCE_CRITERIA.md](./AGENT_PAGE_ACCEPTANCE_CRITERIA.md)
 - **One-page minutes readout (Google Doc):** _Add public "Anyone with the link" URL before sign-off._
-- **Confirmed `split_party_confirm` screenshot:** _Open `http://127.0.0.1:5173`, confirm `BKG-10011` (`C. Mbeki`, party of 4, `DEN → LAX`), switch to **Confirmed Log**, and save the screenshot to `docs/confirmed-split-party.png`._
+- **Confirmed `split_party_confirm` screenshot:** ![Confirmed split_party_confirm for BKG-10011](./docs/confirmed-split-party.png)
 
 ## What's Inside
 
