@@ -178,3 +178,135 @@ def test_llm_fallback_when_model_returns_no_option_despite_valid_split(monkeypat
     assert suggestion.suggestion_status == "split_party_confirm"
     assert "rules-guardrail" in model_name
     assert any("LLM_GUARDRAIL_OVERRIDE" in flag for flag in suggestion.flags)
+
+
+def test_llm_merges_infant_delay_and_onward_flags_even_when_model_omits_them(monkeypatch) -> None:
+    b = _sample_booking(
+        booking_id="BKG-FLAG-MERGE",
+        party_size=1,
+        travels_with_infant=True,
+        onward_connection_flight_no="WN2000",
+    )
+    leg_flight = FlightAvailability(
+        flight_no="WN1088",
+        origin_airport="DEN",
+        destination_airport="LAX",
+        departure_datetime="2026-11-20T07:50",
+        arrival_datetime="2026-11-20T09:20",
+        aircraft_type="737 MAX 8",
+        open_seats_total=15,
+        open_seats_adjacent_max=3,
+        fare_class_open="Wanna Get Away",
+        base_fare_usd=154.0,
+        flight_status="delayed",
+        weather_risk_flag=True,
+    )
+    onward = FlightAvailability(
+        flight_no="WN2000",
+        origin_airport="LAX",
+        destination_airport="SFO",
+        departure_datetime="2026-11-20T09:45",
+        arrival_datetime="2026-11-20T11:00",
+        aircraft_type="737-700",
+        open_seats_total=5,
+        open_seats_adjacent_max=2,
+        fare_class_open="Anytime",
+        base_fare_usd=180.0,
+        flight_status="scheduled",
+        weather_risk_flag=False,
+    )
+    model_payload = build_deterministic_suggestion(b, [leg_flight]).model_dump()
+    model_payload["flags"] = []  # simulate LLM dropping all safety flags
+
+    class FakeCompletions:
+        @staticmethod
+        def create(**_kwargs):
+            msg = SimpleNamespace(content=json.dumps(model_payload))
+            return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+    class FakeOpenAI:
+        def __init__(self, **_kwargs):
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    monkeypatch.setattr(llm_mod, "OpenAI", FakeOpenAI)
+    monkeypatch.setattr(
+        llm_mod,
+        "get_settings",
+        lambda: SimpleNamespace(
+            openrouter_api_key="test-key",
+            openrouter_base_url="https://example.invalid/v1",
+            openrouter_model="test/model",
+        ),
+    )
+
+    suggestion, model_name = llm_mod.generate_llm_suggestion(
+        b, [leg_flight], [leg_flight], all_flights=[leg_flight, onward]
+    )
+    assert model_name == "test/model"
+    assert any("TRAVELS_WITH_INFANT" in flag for flag in suggestion.flags)
+    assert any("DELAYED_FLIGHT" in flag for flag in suggestion.flags)
+    assert any("ONWARD_CONNECTION_MISSED" in flag for flag in suggestion.flags)
+
+
+def test_confirm_fallback_checks_onward_connection(monkeypatch) -> None:
+    b = _sample_booking(
+        booking_id="BKG-CONF-ONWARD",
+        party_size=1,
+        onward_connection_flight_no="WN2000",
+    )
+    leg_flight = FlightAvailability(
+        flight_no="WN1088",
+        origin_airport="DEN",
+        destination_airport="LAX",
+        departure_datetime="2026-11-20T07:50",
+        arrival_datetime="2026-11-20T09:20",
+        aircraft_type="737 MAX 8",
+        open_seats_total=15,
+        open_seats_adjacent_max=3,
+        fare_class_open="Wanna Get Away",
+        base_fare_usd=154.0,
+        flight_status="scheduled",
+        weather_risk_flag=False,
+    )
+    onward = FlightAvailability(
+        flight_no="WN2000",
+        origin_airport="LAX",
+        destination_airport="SFO",
+        departure_datetime="2026-11-20T09:40",
+        arrival_datetime="2026-11-20T11:00",
+        aircraft_type="737-700",
+        open_seats_total=5,
+        open_seats_adjacent_max=2,
+        fare_class_open="Anytime",
+        base_fare_usd=180.0,
+        flight_status="scheduled",
+        weather_risk_flag=False,
+    )
+    saved = {}
+
+    monkeypatch.setattr(main_mod, "fetch_booking", lambda _bid: b)
+    monkeypatch.setattr(main_mod, "fetch_confirmation_for_booking", lambda _bid: None)
+    monkeypatch.setattr(main_mod, "fetch_latest_suggestions_map", lambda: {})
+    monkeypatch.setattr(main_mod, "fetch_all_flights", lambda: [leg_flight, onward])
+    monkeypatch.setattr(
+        main_mod,
+        "save_suggestion",
+        lambda _model, sug: (saved.setdefault("flags", sug.flags), sug)[1],
+    )
+    monkeypatch.setattr(
+        main_mod,
+        "record_confirmation",
+        lambda booking, suggestion, confirmed_by, notes=None, suggestion_id=None: ConfirmationRecord(
+            id="conf-2",
+            booking_id=booking.booking_id,
+            suggestion_id=suggestion_id,
+            suggestion_status=suggestion.suggestion_status,
+            confirmed_by=confirmed_by,
+            legs_json=[leg.model_dump() for leg in suggestion.legs],
+            confirmed_at="2026-12-23T19:00:00Z",
+        ),
+    )
+
+    res = client.post("/rebookings/BKG-CONF-ONWARD/confirm", json={"confirmed_by": "A. Agent"})
+    assert res.status_code == 200
+    assert any("ONWARD_CONNECTION_MISSED" in flag for flag in saved["flags"])

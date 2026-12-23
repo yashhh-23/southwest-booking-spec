@@ -144,13 +144,25 @@ def suggest_rebooking(booking_id: str, body: SuggestRequest | None = None) -> Re
         )
         return save_suggestion("rules-engine", suggestion)
 
-    flights = fetch_flights_for_route(booking.origin_airport, booking.destination_airport)
+    all_flights = fetch_all_flights() if booking.onward_connection_flight_no else None
+    flights = (
+        [
+            f
+            for f in all_flights
+            if f.origin_airport.upper() == booking.origin_airport.upper()
+            and f.destination_airport.upper() == booking.destination_airport.upper()
+        ]
+        if all_flights is not None
+        else fetch_flights_for_route(booking.origin_airport, booking.destination_airport)
+    )
     candidates = filter_candidate_flights(booking, flights)
 
     if req.use_llm and candidates:
-        suggestion, model_name = generate_llm_suggestion(booking, candidates, flights)
+        suggestion, model_name = generate_llm_suggestion(
+            booking, candidates, flights, all_flights=all_flights
+        )
     else:
-        suggestion = build_deterministic_suggestion(booking, flights)
+        suggestion = build_deterministic_suggestion(booking, flights, all_flights=all_flights)
         model_name = "rules-engine"
 
     return save_suggestion(model_name, suggestion)
@@ -187,8 +199,21 @@ def confirm_rebooking(booking_id: str, body: ConfirmRequest) -> ConfirmationReco
         suggestion = fetch_latest_suggestions_map().get(booking_id)
 
     if suggestion is None:
-        flights = fetch_flights_for_route(booking.origin_airport, booking.destination_airport)
-        suggestion = save_suggestion("rules-engine", build_deterministic_suggestion(booking, flights))
+        all_flights = fetch_all_flights() if booking.onward_connection_flight_no else None
+        flights = (
+            [
+                f
+                for f in all_flights
+                if f.origin_airport.upper() == booking.origin_airport.upper()
+                and f.destination_airport.upper() == booking.destination_airport.upper()
+            ]
+            if all_flights is not None
+            else fetch_flights_for_route(booking.origin_airport, booking.destination_airport)
+        )
+        suggestion = save_suggestion(
+            "rules-engine",
+            build_deterministic_suggestion(booking, flights, all_flights=all_flights),
+        )
 
     if suggestion.suggestion_status == "no_option_found":
         raise HTTPException(
@@ -221,8 +246,21 @@ def route_to_revenue_management(booking_id: str, body: RouteRMRequest) -> Confir
 
     suggestion = fetch_latest_suggestions_map().get(booking_id)
     if suggestion is None:
-        flights = fetch_flights_for_route(booking.origin_airport, booking.destination_airport)
-        suggestion = save_suggestion("rules-engine", build_deterministic_suggestion(booking, flights))
+        all_flights = fetch_all_flights() if booking.onward_connection_flight_no else None
+        flights = (
+            [
+                f
+                for f in all_flights
+                if f.origin_airport.upper() == booking.origin_airport.upper()
+                and f.destination_airport.upper() == booking.destination_airport.upper()
+            ]
+            if all_flights is not None
+            else fetch_flights_for_route(booking.origin_airport, booking.destination_airport)
+        )
+        suggestion = save_suggestion(
+            "rules-engine",
+            build_deterministic_suggestion(booking, flights, all_flights=all_flights),
+        )
 
     return record_confirmation(
         booking=booking,

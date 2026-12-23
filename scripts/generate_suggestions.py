@@ -39,9 +39,13 @@ def main() -> None:
         route_flights = by_route.get((booking.origin_airport.upper(), booking.destination_airport.upper()), [])
         candidates = filter_candidate_flights(booking, route_flights)
         if use_llm and candidates:
-            suggestion, model_name = generate_llm_suggestion(booking, candidates, route_flights)
+            suggestion, model_name = generate_llm_suggestion(
+                booking, candidates, route_flights, all_flights=all_flights
+            )
         else:
-            suggestion = build_deterministic_suggestion(booking, route_flights)
+            suggestion = build_deterministic_suggestion(
+                booking, route_flights, all_flights=all_flights
+            )
             model_name = "rules-engine"
         save_suggestion(model_name, suggestion)
         print(
