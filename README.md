@@ -10,6 +10,7 @@ A full-stack **FastAPI + React + Supabase + OpenRouter** prototype implementing 
 - **Agent page acceptance criteria:** [AGENT_PAGE_ACCEPTANCE_CRITERIA.md](./AGENT_PAGE_ACCEPTANCE_CRITERIA.md)
 - **One-page minutes readout (Google Doc):** [Denver Storm Waiver (Nov 2026) — Rebooking Desk Minutes Readout](https://docs.google.com/document/d/1Z9dOcP5bk1Mf_2g5YQ1A5yKXctooT2pz4BMDYUB-0kQ/edit?usp=drivesdk)
 - **Confirmed `split_party_confirm` screenshot:** ![Confirmed split_party_confirm for BKG-10011](./docs/confirmed-split-party.png)
+- **`BKG-10011` split-party detail & gap view:** ![BKG-10011 split-party detail showing 5 hrs 55 mins gap and guardrail override](./docs/split-party-detail.png)
 
 ## What's Inside
 

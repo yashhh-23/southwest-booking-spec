@@ -405,3 +405,14 @@ def test_validator_does_not_force_closer_delayed_flight() -> None:
     ok, reason = validate_suggestion(b, [wn1088, wn1097, closer_delayed], chosen)
     assert ok is True
     assert reason is None
+
+
+def test_validator_rejects_lead_passenger_on_smaller_split_leg() -> None:
+    b, flights = _bkg_10011_and_lax_flights()
+    bad = build_deterministic_suggestion(b, flights)
+    # Flip includes_lead_passenger onto the 1-pax leg (simulating LLM bug)
+    bad.legs[0].includes_lead_passenger = False
+    bad.legs[1].includes_lead_passenger = True
+    ok, reason = validate_suggestion(b, flights, bad)
+    assert ok is False
+    assert "largest split group" in (reason or "").lower()

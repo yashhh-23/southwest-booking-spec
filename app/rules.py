@@ -549,6 +549,21 @@ def validate_suggestion(
                 f"Lead leg {lead_leg.flight_no} assigns {lead_leg.passengers_assigned} passengers "
                 f"but only {lead_flight.open_seats_adjacent_max} adjacent seats are available."
             )
+        max_leg_pax = max(leg.passengers_assigned for leg in suggestion.legs)
+        if lead_leg.passengers_assigned < max_leg_pax:
+            return False, (
+                f"Lead passenger must travel with the largest split group ({max_leg_pax} pax), "
+                f"not on the {lead_leg.passengers_assigned}-pax leg ({lead_leg.flight_no})."
+            )
+        best_possible_lead = max(
+            min(booking.party_size - 1, f.open_seats_adjacent_max, f.open_seats_total)
+            for f in candidates
+        )
+        if lead_leg.passengers_assigned < best_possible_lead:
+            return False, (
+                f"Lead leg {lead_leg.flight_no} seats only {lead_leg.passengers_assigned} pax, "
+                f"but a valid flight can seat {best_possible_lead} together."
+            )
 
         # Reject split when a closer valid flight of equal or better status/weather exists
         lead_dt = parse_dt(lead_flight.departure_datetime)
