@@ -10,12 +10,6 @@ export function formatLocalDateTime(value: string | null | undefined): string {
   return `${month} ${Number(day)} ${hour}:${minute}`
 }
 
-export function formatShortTime(value: string | null | undefined): string {
-  if (!value) return '—'
-  const match = value.match(/T(\d{2}):(\d{2})/)
-  return match ? `${match[1]}:${match[2]}` : value
-}
-
 export function formatUsd(amount: number | null | undefined): string {
   if (amount === null || amount === undefined) return 'See Sec 4'
   return `$${amount.toFixed(2)}`

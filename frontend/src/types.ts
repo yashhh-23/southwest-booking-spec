@@ -72,7 +72,9 @@ export interface RebookingSuggestion {
 
 export interface WaitingBookingItem {
   booking: Booking
-  suggestion: RebookingSuggestion | null
+  suggestion: RebookingSuggestion
+  routed_to_rm?: boolean
+  routed_by?: string | null
 }
 
 export interface WaitingListResponse {

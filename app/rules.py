@@ -164,7 +164,10 @@ def _collect_booking_flags(booking: Booking) -> list[str]:
     if booking.travels_with_infant:
         flags.append("TRAVELS_WITH_INFANT")
     if booking.onward_connection_flight_no:
-        flags.append(f"ONWARD_CONNECTION: {booking.onward_connection_flight_no}")
+        flags.append(
+            f"ONWARD_CONNECTION_UNVERIFIED: {booking.onward_connection_flight_no} "
+            "(not in flight_availability; agent must verify connection time before confirming)."
+        )
     return flags
 
 
@@ -412,10 +415,17 @@ def validate_suggestion(
     candidates: list[FlightAvailability],
     suggestion: RebookingSuggestion,
 ) -> tuple[bool, Optional[str]]:
-    """Verify an LLM suggestion obeys every hard rule before showing it to an agent."""
+    """Verify an LLM suggestion obeys every hard rule without mutating it."""
     by_no = {f.flight_no: f for f in candidates}
 
     if suggestion.suggestion_status == "no_option_found":
+        if suggestion.legs:
+            return False, "no_option_found suggestion must not include flight legs."
+        det = build_deterministic_suggestion(booking, candidates)
+        if det.suggestion_status != "no_option_found":
+            return False, (
+                f"LLM returned no_option_found, but valid option exists ({det.suggestion_status})."
+            )
         return True, None
 
     if not suggestion.legs:
@@ -431,7 +441,10 @@ def validate_suggestion(
             return False, f"Duplicate flight {leg.flight_no} in split legs."
         seen.add(leg.flight_no)
         if leg.passengers_assigned <= 0 or leg.passengers_assigned > flight.open_seats_total:
-            return False, f"Flight {leg.flight_no} assigned {leg.passengers_assigned} > open_seats_total {flight.open_seats_total}."
+            return (
+                False,
+                f"Flight {leg.flight_no} assigned {leg.passengers_assigned} > open_seats_total {flight.open_seats_total}.",
+            )
         total_assigned += leg.passengers_assigned
 
     if total_assigned != booking.party_size:
@@ -451,7 +464,17 @@ def validate_suggestion(
     else:
         if suggestion.suggestion_status != "split_party_confirm":
             return False, f"Multi-leg split must have status split_party_confirm, got {suggestion.suggestion_status}."
-        if not any(leg.includes_lead_passenger for leg in suggestion.legs):
-            suggestion.legs[0].includes_lead_passenger = True
+        lead_legs = [leg for leg in suggestion.legs if leg.includes_lead_passenger]
+        if not lead_legs:
+            return False, "Split suggestion must mark one leg with includes_lead_passenger=true."
+        if len(lead_legs) > 1:
+            return False, "Split suggestion must mark exactly one leg with includes_lead_passenger=true."
+        lead_leg = lead_legs[0]
+        lead_flight = by_no[lead_leg.flight_no]
+        if lead_leg.passengers_assigned > lead_flight.open_seats_adjacent_max:
+            return False, (
+                f"Lead leg {lead_leg.flight_no} assigns {lead_leg.passengers_assigned} passengers "
+                f"but only {lead_flight.open_seats_adjacent_max} adjacent seats are available."
+            )
 
     return True, None

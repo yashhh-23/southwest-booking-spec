@@ -44,7 +44,6 @@ export async function confirmBooking(
   bookingId: string,
   confirmedBy: string,
   suggestionId?: string | null,
-  notes?: string,
 ): Promise<ConfirmationRecord> {
   const res = await fetch(`${API_BASE}/rebookings/${encodeURIComponent(bookingId)}/confirm`, {
     method: 'POST',
@@ -52,7 +51,21 @@ export async function confirmBooking(
     body: JSON.stringify({
       confirmed_by: confirmedBy,
       suggestion_id: suggestionId ?? null,
-      notes: notes?.trim() || null,
+    }),
+  })
+  if (!res.ok) throw new Error(await parseError(res))
+  return res.json()
+}
+
+export async function routeBookingToRM(
+  bookingId: string,
+  routedBy: string,
+): Promise<ConfirmationRecord> {
+  const res = await fetch(`${API_BASE}/rebookings/${encodeURIComponent(bookingId)}/route-rm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      routed_by: routedBy,
     }),
   })
   if (!res.ok) throw new Error(await parseError(res))

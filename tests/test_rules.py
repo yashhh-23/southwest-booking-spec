@@ -201,3 +201,49 @@ def test_non_covered_split_never_gets_doc_line() -> None:
     assert s.suggestion_status == "split_party_confirm"
     assert all(leg.documentation_line is None for leg in s.legs)
     assert s.pricing.fare_difference_usd is None
+
+
+def test_validator_rejects_lead_leg_exceeding_adjacent_max() -> None:
+    b = _booking(party_size=4, destination_airport="LAX")
+    f1 = _flight(flight_no="WN1017", destination_airport="LAX", departure_datetime="2026-11-18T13:45", open_seats_total=3, open_seats_adjacent_max=2)
+    f2 = _flight(flight_no="WN1097", destination_airport="LAX", departure_datetime="2026-11-20T13:45", open_seats_total=4, open_seats_adjacent_max=2)
+    bad = build_deterministic_suggestion(b, [f1, f2])
+    # Force 3 on f1 (which only has 2 adjacent!) and 1 on f2
+    bad.legs[0].flight_no = "WN1017"
+    bad.legs[0].passengers_assigned = 3
+    bad.legs[0].includes_lead_passenger = True
+    bad.legs[1].flight_no = "WN1097"
+    bad.legs[1].passengers_assigned = 1
+    bad.legs[1].includes_lead_passenger = False
+    ok, reason = validate_suggestion(b, [f1, f2], bad)
+    assert ok is False
+    assert "adjacent" in (reason or "").lower()
+
+
+def test_validator_rejects_no_option_found_when_valid_split_exists() -> None:
+    b = _booking(party_size=4, destination_airport="LAX")
+    f1 = _flight(flight_no="WN1088", destination_airport="LAX", departure_datetime="2026-11-20T07:50", open_seats_total=15, open_seats_adjacent_max=3)
+    f2 = _flight(flight_no="WN1097", destination_airport="LAX", departure_datetime="2026-11-20T13:45", open_seats_total=4, open_seats_adjacent_max=2)
+    fake_none = build_deterministic_suggestion(b, [])
+    ok, reason = validate_suggestion(b, [f1, f2], fake_none)
+    assert ok is False
+    assert "valid option exists" in (reason or "").lower()
+
+
+def test_validator_does_not_mutate_missing_lead_flag() -> None:
+    b = _booking(party_size=4, destination_airport="LAX")
+    f1 = _flight(flight_no="WN1088", destination_airport="LAX", departure_datetime="2026-11-20T07:50", open_seats_total=15, open_seats_adjacent_max=3)
+    f2 = _flight(flight_no="WN1097", destination_airport="LAX", departure_datetime="2026-11-20T13:45", open_seats_total=4, open_seats_adjacent_max=2)
+    s = build_deterministic_suggestion(b, [f1, f2])
+    for leg in s.legs:
+        leg.includes_lead_passenger = False
+    ok, reason = validate_suggestion(b, [f1, f2], s)
+    assert ok is False
+    assert "includes_lead_passenger" in (reason or "")
+    assert all(leg.includes_lead_passenger is False for leg in s.legs)
+
+
+def test_onward_connection_flagged_unverified() -> None:
+    b = _booking(onward_connection_flight_no="WN3101")
+    s = build_deterministic_suggestion(b, [_flight()])
+    assert any("ONWARD_CONNECTION_UNVERIFIED" in flag for flag in s.flags)

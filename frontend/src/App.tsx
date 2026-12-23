@@ -4,6 +4,7 @@ import {
   fetchConfirmedBookings,
   fetchWaitingBookings,
   generateSuggestion,
+  routeBookingToRM,
 } from './api'
 import {
   formatConfirmedAt,
@@ -20,7 +21,7 @@ import type {
 type StatusFilter = 'all' | SuggestionStatus
 type TabView = 'waiting' | 'confirmed'
 
-const DEFAULT_AGENT = 'Rosalind Mkhize'
+const AGENT_STORAGE_KEY = 'sw_rebooking_agent_name'
 
 function renderSuggestionCell(item: WaitingBookingItem) {
   const s = item.suggestion
@@ -78,6 +79,21 @@ export default function App() {
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null)
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null)
+  const [agentName, setAgentName] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(AGENT_STORAGE_KEY) ?? ''
+    } catch {
+      return ''
+    }
+  })
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(AGENT_STORAGE_KEY, agentName)
+    } catch {
+      // ignore storage errors in restricted contexts
+    }
+  }, [agentName])
 
   // Live open-to-confirm timer (matches Rosalind's acceptance run clock)
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
@@ -164,26 +180,42 @@ export default function App() {
     e?: React.MouseEvent<HTMLButtonElement>,
   ) => {
     e?.stopPropagation()
+    const trimmedAgent = agentName.trim()
+    if (!trimmedAgent) {
+      showToast('Enter your agent name in the top bar before confirming.', true)
+      return
+    }
     const bid = item.booking.booking_id
     setConfirmingId(bid)
     try {
+      if (item.suggestion.suggestion_status === 'no_option_found') {
+        await routeBookingToRM(bid, trimmedAgent)
+        setItems((prev) =>
+          prev.map((row) =>
+            row.booking.booking_id === bid
+              ? { ...row, routed_to_rm: true, routed_by: trimmedAgent }
+              : row,
+          ),
+        )
+        showToast(`Routed ${bid} to Revenue Management (kept visible in waiting queue).`)
+        return
+      }
+
       const elapsedSnapshot = selectedId === bid ? formatElapsed(elapsedSeconds) : null
-      const record = await confirmBooking(bid, DEFAULT_AGENT, item.suggestion?.suggestion_id)
-      setItems((prev) => {
-        const next = prev.filter((row) => row.booking.booking_id !== bid)
-        if (selectedId === bid) {
-          const idx = prev.findIndex((row) => row.booking.booking_id === bid)
-          const fallback = next[Math.min(idx, next.length - 1)]
-          setSelectedId(fallback?.booking.booking_id ?? null)
-        }
-        return next
-      })
+      const record = await confirmBooking(bid, trimmedAgent, item.suggestion.suggestion_id)
+      const currentIdx = items.findIndex((row) => row.booking.booking_id === bid)
+      const nextItems = items.filter((row) => row.booking.booking_id !== bid)
+      setItems(nextItems)
+      if (selectedId === bid) {
+        const fallback = nextItems[Math.min(Math.max(currentIdx, 0), nextItems.length - 1)]
+        setSelectedId(fallback?.booking.booking_id ?? null)
+      }
       setConfirmed((prev) => [record, ...prev])
       setTotalConfirmed((c) => c + 1)
       const timeNote = elapsedSnapshot ? ` (${elapsedSnapshot})` : ''
       showToast(`Confirmed ${bid} [${record.suggestion_status}]${timeNote} — removed from waiting list.`)
     } catch (err) {
-      showToast(err instanceof Error ? err.message : `Failed to confirm ${bid}`, true)
+      showToast(err instanceof Error ? err.message : `Failed to update ${bid}`, true)
     } finally {
       setConfirmingId(null)
     }
@@ -243,7 +275,15 @@ export default function App() {
           <span className="metric-chip">
             No Option <strong>{counts.none}</strong>
           </span>
-          <span className="agent-tag">{DEFAULT_AGENT}</span>
+          <input
+            type="text"
+            className="agent-tag"
+            aria-label="Signed-in agent name"
+            placeholder="Agent name (required)"
+            value={agentName}
+            onChange={(e) => setAgentName(e.target.value)}
+            style={{ width: 155 }}
+          />
         </div>
       </header>
 
@@ -374,6 +414,11 @@ export default function App() {
                             <span className={`status-badge ${st ?? 'pending'}`}>
                               {st ?? 'pending'}
                             </span>
+                            {item.routed_to_rm && (
+                              <div className="inline-tags">
+                                <span className="mini-tag warn">ROUTED TO RM</span>
+                              </div>
+                            )}
                           </td>
                           <td style={{ textAlign: 'right' }}>
                             <button
@@ -385,10 +430,16 @@ export default function App() {
                                     ? 'secondary'
                                     : ''
                               }`}
-                              disabled={isBusy}
+                              disabled={isBusy || item.routed_to_rm}
                               onClick={(e) => handleConfirm(item, e)}
                             >
-                              {isBusy ? 'Saving…' : 'Confirm'}
+                              {isBusy
+                                ? 'Saving…'
+                                : st === 'no_option_found'
+                                  ? item.routed_to_rm
+                                    ? 'Routed'
+                                    : 'Route to RM'
+                                  : 'Confirm'}
                             </button>
                           </td>
                         </tr>
@@ -556,8 +607,8 @@ export default function App() {
                                 </div>
                               )}
 
-                              {selectedItem.suggestion.legs.map((leg, idx) => {
-                                const isLead = leg.includes_lead_passenger || idx === 0
+                              {selectedItem.suggestion.legs.map((leg) => {
+                                const isLead = leg.includes_lead_passenger
                                 return (
                                   <div
                                     key={leg.flight_no}
@@ -714,21 +765,27 @@ export default function App() {
                               ? 'split'
                               : ''
                           }`}
-                          disabled={confirmingId === selectedItem.booking.booking_id}
+                          disabled={
+                            confirmingId === selectedItem.booking.booking_id ||
+                            selectedItem.routed_to_rm
+                          }
                           onClick={() => handleConfirm(selectedItem)}
                         >
                           {confirmingId === selectedItem.booking.booking_id
-                            ? 'Recording confirmation…'
-                            : selectedItem.suggestion?.suggestion_status === 'split_party_confirm'
+                            ? 'Recording decision…'
+                            : selectedItem.suggestion.suggestion_status === 'split_party_confirm'
                               ? `Confirm Split Rebooking (${selectedItem.booking.booking_id})`
-                              : selectedItem.suggestion?.suggestion_status === 'no_option_found'
-                                ? `Record No-Option Review (${selectedItem.booking.booking_id})`
+                              : selectedItem.suggestion.suggestion_status === 'no_option_found'
+                                ? selectedItem.routed_to_rm
+                                  ? `Routed to Revenue Management (${selectedItem.routed_by ?? 'agent'})`
+                                  : `Route to Revenue Management (${selectedItem.booking.booking_id})`
                                 : `Confirm Rebooking (${selectedItem.booking.booking_id})`}
                         </button>
                       </div>
                       <div className="footer-disclaimer">
-                        Records agent decision in Supabase and removes booking from the waiting
-                        list. Ticket rebooking is completed in Southwest&apos;s own systems.
+                        {selectedItem.suggestion.suggestion_status === 'no_option_found'
+                          ? 'Routing to Revenue Management keeps this booking visible in the waiting queue until resolved.'
+                          : 'Records agent decision in Supabase and removes booking from the waiting list. Ticket rebooking is completed in Southwest\'s own systems.'}
                       </div>
                     </div>
                   </>

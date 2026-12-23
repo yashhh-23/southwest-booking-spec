@@ -94,14 +94,19 @@ class SuggestRequest(BaseModel):
 
 
 class ConfirmRequest(BaseModel):
-    confirmed_by: str = Field(default="Rosalind Mkhize", min_length=1, max_length=120)
-    notes: Optional[str] = Field(default=None, max_length=500)
+    confirmed_by: str = Field(min_length=1, max_length=120)
     suggestion_id: Optional[str] = None
+
+
+class RouteRMRequest(BaseModel):
+    routed_by: str = Field(min_length=1, max_length=120)
 
 
 class WaitingBookingItem(BaseModel):
     booking: Booking
-    suggestion: Optional[RebookingSuggestion] = None
+    suggestion: RebookingSuggestion
+    routed_to_rm: bool = False
+    routed_by: Optional[str] = None
 
 
 class WaitingListResponse(BaseModel):

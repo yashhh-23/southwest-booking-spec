@@ -13,17 +13,18 @@ A full-stack **FastAPI + React + Supabase + OpenRouter** prototype implementing 
 
 ## What's Inside
 
-- **Supabase schema & migration:** [supabase/schema.sql](./supabase/schema.sql) and [supabase/migrations/20261223000000_init_schema.sql](./supabase/migrations/20261223000000_init_schema.sql)
+- **Supabase schema & migration:** [supabase/migrations/20261223000000_init_schema.sql](./supabase/migrations/20261223000000_init_schema.sql) (canonical source; `supabase/schema.sql` points here)
   - `cancelled_bookings` (19 columns, indexed by `cancellation_time desc`)
   - `flight_availability` (12 columns, indexed by `origin_airport, destination_airport, departure_datetime`)
   - `rebooking_suggestions` (audit log of generated suggestions + `model_name`)
   - `rebooking_confirmations` (records agent confirmations so confirmed bookings leave the waiting list)
 - **FastAPI rebooking service (`app/`):**
   - `GET /health`
-  - `GET /rebookings/waiting` — waiting (unconfirmed) bookings ordered newest `cancellation_time` first with each booking's latest suggestion
-  - `GET /rebookings/confirmed` — confirmed decision log
+  - `GET /rebookings/waiting` — waiting (unconfirmed) bookings ordered newest `cancellation_time` first with exactly one suggestion per row (generates a rules-engine fallback if uncached) and keeps `no_option_found` bookings routed to RM visible
+  - `GET /rebookings/confirmed` — confirmed decision log (excludes `no_option_found` RM routings)
   - `POST /rebookings/{booking_id}/suggest` — pre-filters R3–R6 in [app/rules.py](./app/rules.py), calls OpenRouter via [app/llm.py](./app/llm.py), validates all hard invariants, and saves to Supabase
-  - `POST /rebookings/{booking_id}/confirm` — records the agent's decision in `rebooking_confirmations` so the booking leaves the waiting list
+  - `POST /rebookings/{booking_id}/confirm` — verifies `suggestion_id` ownership, rejects already-confirmed bookings (`409`) and `no_option_found` bookings (`400`), and inserts the signed-in agent's confirmation
+  - `POST /rebookings/{booking_id}/route-rm` — records Revenue Management routing for `no_option_found` bookings while keeping them visible in the waiting queue
 - **React Agent Rebooking Page (`frontend/`):**
   - Single-screen master-detail workbench (`http://127.0.0.1:5173`)
   - Every row shows `booking_id`, `lead_passenger_name`, `party_size`, `origin_airport → destination_airport`, `earliest_acceptable_departure`, exactly one suggestion, `suggestion_status` (`ready_to_confirm`, `split_party_confirm`, or `no_option_found`), and a **Confirm** button
@@ -91,6 +92,6 @@ Open `http://127.0.0.1:5173`.
 ### 3. Tests
 
 ```powershell
-python -c "import importlib; t = importlib.import_module('tests.test_rules'); names = sorted(n for n in dir(t) if n.startswith('test_')); [getattr(t, n)() for n in names]; print(f'ALL {len(names)} BACKEND TESTS PASSED')"
+python -m pytest -v
 cd frontend; npm run build
 ```

@@ -130,9 +130,28 @@ def fetch_latest_suggestions_map() -> dict[str, RebookingSuggestion]:
     return latest
 
 
+def fetch_suggestion_by_id(suggestion_id: str) -> Optional[dict[str, Any]]:
+    rows = _get("rebooking_suggestions", {"id": f"eq.{suggestion_id}", "limit": "1"})
+    return rows[0] if rows else None
+
+
+def fetch_confirmation_for_booking(booking_id: str) -> Optional[dict[str, Any]]:
+    rows = _get("rebooking_confirmations", {"booking_id": f"eq.{booking_id}", "limit": "1"})
+    return rows[0] if rows else None
+
+
+def fetch_confirmation_status_map() -> dict[str, dict[str, Any]]:
+    rows = _get("rebooking_confirmations", {"select": "booking_id,suggestion_status,confirmed_by,notes"})
+    return {row["booking_id"]: row for row in rows}
+
+
 def fetch_confirmed_ids() -> set[str]:
     rows = _get("rebooking_confirmations", {"select": "booking_id"})
-    return {row["booking_id"] for row in rows}
+    return {
+        row["booking_id"]
+        for row in rows
+        if row.get("suggestion_status") != "no_option_found"
+    }
 
 
 def fetch_confirmations() -> list[ConfirmationRecord]:
@@ -150,7 +169,7 @@ def fetch_confirmations() -> list[ConfirmationRecord]:
                 booking_id=row["booking_id"],
                 suggestion_id=row.get("suggestion_id"),
                 suggestion_status=row["suggestion_status"],
-                confirmed_by=row.get("confirmed_by") or "Rosalind Mkhize",
+                confirmed_by=row.get("confirmed_by") or "unknown",
                 legs_json=row.get("legs_json") or [],
                 notes=row.get("notes"),
                 confirmed_at=row.get("confirmed_at") or datetime.now(timezone.utc).isoformat(),
@@ -175,19 +194,16 @@ def record_confirmation(
     legs_json = [leg.model_dump() for leg in suggestion.legs] if suggestion else []
     sid = suggestion_id or (suggestion.suggestion_id if suggestion else None)
 
-    saved = upsert_rows(
+    saved = _insert(
         "rebooking_confirmations",
-        [
-            {
-                "booking_id": booking.booking_id,
-                "suggestion_id": sid,
-                "suggestion_status": status,
-                "confirmed_by": confirmed_by,
-                "legs_json": legs_json,
-                "notes": notes,
-            }
-        ],
-        on_conflict="booking_id",
+        {
+            "booking_id": booking.booking_id,
+            "suggestion_id": sid,
+            "suggestion_status": status,
+            "confirmed_by": confirmed_by,
+            "legs_json": legs_json,
+            "notes": notes,
+        },
     )
     row = saved[0] if saved else {}
     return ConfirmationRecord(
